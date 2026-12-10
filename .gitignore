@@ -3,3 +3,8 @@ dist-renderer/
 dist-electron/
 *.log
 .env
+.backups/
+release/
+public/vision/wasm/
+public/vision/licenses/
+.smoke/
