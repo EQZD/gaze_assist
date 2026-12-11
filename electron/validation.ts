@@ -9,11 +9,13 @@ export const ANALYTICS_HISTORY_LIMIT = 30;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   cameraId: '',
-  dwellMs: 1500,
+  dwellMs: 2000,
   dwellOverrideMs: null,
   sensitivity: 1,
-  trackingAlgorithm: 'standard',
-  gazeMode: 'medium',
+  trackingAlgorithm: 'adaptive',
+  trackingPreset: 'stable',
+  showGazeCursor: true,
+  gazeMode: 'low',
   language: 'RU',
   speech: { voiceURI: '', rate: 1, volume: 1 },
   fullscreen: true,
@@ -53,7 +55,7 @@ function keys(value: Record<string, unknown>, allowed: string[]): void {
 
 export function validateSettingsPatch(value: unknown): SettingsPatch {
   if (!object(value)) throw new Error('Недопустимые настройки.');
-  keys(value, ['cameraId', 'dwellMs', 'dwellOverrideMs', 'sensitivity', 'trackingAlgorithm', 'gazeMode',
+  keys(value, ['cameraId', 'dwellMs', 'dwellOverrideMs', 'sensitivity', 'trackingAlgorithm', 'trackingPreset', 'showGazeCursor', 'gazeMode',
     'language', 'speech', 'fullscreen', 'autostart', 'theme', 'tutorialSeen']);
   const patch: SettingsPatch = {};
   if ('cameraId' in value) patch.cameraId = text(value.cameraId, 256);
@@ -64,6 +66,16 @@ export function validateSettingsPatch(value: unknown): SettingsPatch {
   if ('trackingAlgorithm' in value) {
     if (value.trackingAlgorithm !== 'standard' && value.trackingAlgorithm !== 'adaptive') throw new Error('Неверный алгоритм.');
     patch.trackingAlgorithm = value.trackingAlgorithm;
+  }
+  if ('trackingPreset' in value) {
+    if (value.trackingPreset !== 'stable' && value.trackingPreset !== 'balanced' && value.trackingPreset !== 'fast') {
+      throw new Error('Неверный режим стабилизации.');
+    }
+    patch.trackingPreset = value.trackingPreset;
+  }
+  if ('showGazeCursor' in value) {
+    if (typeof value.showGazeCursor !== 'boolean') throw new Error('Неверная видимость указателя.');
+    patch.showGazeCursor = value.showGazeCursor;
   }
   if ('theme' in value) {
     if (value.theme !== 'light' && value.theme !== 'dark') throw new Error('Неверная тема.');
@@ -147,7 +159,10 @@ export function validateStoredSettings(value: unknown): AppSettings {
     dwellMs: value.dwellMs,
     dwellOverrideMs: value.dwellOverrideMs ?? DEFAULT_SETTINGS.dwellOverrideMs,
     sensitivity: value.sensitivity ?? DEFAULT_SETTINGS.sensitivity,
-    trackingAlgorithm: value.trackingAlgorithm ?? DEFAULT_SETTINGS.trackingAlgorithm,
+    // Older profiles used the previous filter by default. Keep the explicit choice once a preset has been stored.
+    trackingAlgorithm: value.trackingPreset === undefined ? DEFAULT_SETTINGS.trackingAlgorithm : value.trackingAlgorithm ?? DEFAULT_SETTINGS.trackingAlgorithm,
+    trackingPreset: value.trackingPreset ?? DEFAULT_SETTINGS.trackingPreset,
+    showGazeCursor: value.showGazeCursor ?? DEFAULT_SETTINGS.showGazeCursor,
     gazeMode: value.gazeMode ?? DEFAULT_SETTINGS.gazeMode,
     language: value.language ?? DEFAULT_SETTINGS.language,
     speech: value.speech,

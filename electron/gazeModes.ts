@@ -1,7 +1,7 @@
 export const gazeModes = {
-  high: { buttons: 9, dwellMs: 1200 },
-  medium: { buttons: 6, dwellMs: 1800 },
-  low: { buttons: 4, dwellMs: 2500 },
+  high: { buttons: 9, dwellMs: 2000 },
+  medium: { buttons: 6, dwellMs: 2000 },
+  low: { buttons: 4, dwellMs: 2000 },
 } as const;
 
 export type GazeMode = keyof typeof gazeModes;

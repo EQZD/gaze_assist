@@ -120,7 +120,8 @@ test('profiles migrate existing settings and isolate personal data across switch
     assert.deepEqual(second.settings.wordHistory, []);
     assert.deepEqual(second.settings.customPhrases, []);
     assert.equal(second.settings.cameraId, 'camera-1');
-    assert.equal(second.settings.trackingAlgorithm, 'standard');
+    assert.equal(second.settings.trackingAlgorithm, 'adaptive');
+    assert.equal(second.settings.trackingPreset, 'stable');
     assert.equal(second.settings.dwellOverrideMs, null);
     await store.saveSettings({ language: 'EN' });
     const restored = await store.switchProfile(first.activeId);
@@ -177,7 +178,7 @@ test('settings store rejects a damaged JSON file without copying possible secret
     await writeFile(path.join(directory, 'settings.json'), '{broken json');
     const store = new SettingsStore(directory, fakeEncryption);
     await store.load();
-    assert.equal(store.getSettings().dwellMs, 1500);
+    assert.equal(store.getSettings().dwellMs, 2000);
     assert.equal((await readdir(directory)).some((file) => file.startsWith('settings.json.corrupt-')), false);
   } finally {
     await rm(directory, { recursive: true, force: true });

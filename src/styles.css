@@ -156,3 +156,51 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 4px
   .aac-last--settings { display: none; }
   .aac-custom-row button { min-height: 38px; }
 }
+
+/* Gaze board: keep target geometry fixed while a phrase is spoken or suggested. */
+.aac-shell { padding: 8px 10px; gap: 5px; }
+.aac-header { min-height: 25px; gap: 10px; }
+.aac-brand { gap: 5px; font-size: 14px; }
+.aac-brand__mark { width: 22px; height: 22px; border-radius: 6px; font-size: 16px; }
+.aac-header__status, .aac-header__telegram { padding: 2px 9px; font-size: 12px; }
+.aac-content { gap: 5px; }
+.aac-page-heading { min-height: 40px; align-items: center; }
+.aac-page-heading h1 { font-size: clamp(24px, 2.2vw, 34px); }
+.aac-overline, .aac-heading-aside { display: none; }
+.aac-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.aac-grid { gap: 8px; }
+.aac-shell--home .aac-last { height: 47px; min-height: 47px; }
+.aac-shell--home .aac-last .aac-tile { min-height: 40px; }
+.aac-grid--home.aac-grid--medium { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.aac-grid--home.aac-grid--low { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.aac-grid--suggestions { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.aac-grid--home .aac-tile__label, .aac-grid--categories .aac-tile__label, .aac-grid--phrases .aac-tile__label { font-size: clamp(21px, 2.3vw, 36px); }
+.aac-grid--home .aac-tile__icon, .aac-grid--categories .aac-tile__icon { width: clamp(48px, 5vw, 78px); height: clamp(48px, 5vw, 78px); }
+.aac-last { height: 56px; min-height: 56px; padding: 3px 10px; gap: 8px; border-radius: 12px; }
+.aac-last__icon { width: 34px; height: 34px; border-radius: 8px; font-size: 23px; }
+.aac-last strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(16px, 1.35vw, 22px); }
+.aac-last .aac-tile { min-height: 48px; min-width: clamp(140px, 14vw, 220px); }
+.aac-nav { min-height: clamp(76px, 12vh, 112px); gap: 6px; }
+.aac-nav .aac-tile { border-radius: 13px; padding: 5px; }
+.aac-nav .aac-tile__label { font-size: clamp(15px, 1.4vw, 22px); }
+.aac-pager { min-height: 58px; }
+.aac-pager .aac-tile__label { font-size: clamp(17px, 1.5vw, 23px); }
+.aac-settings-grid--tracking { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.aac-settings-grid--tracking .aac-setting { padding: clamp(8px, 1vw, 16px); }
+.aac-settings-grid--tracking .aac-setting strong { font-size: clamp(16px, 1.45vw, 24px); }
+.aac-setting__hint { color: #526e70; font-size: clamp(12px, 1vw, 15px); line-height: 1.2; }
+.aac-settings-grid--tracking .aac-setting__actions { gap: 4px; }
+.aac-settings-grid--tracking .aac-setting__actions .aac-tile__label { font-size: clamp(12px, 1vw, 16px); }
+@media (max-width: 1000px) {
+  .aac-nav .aac-tile__icon { display: none; }
+  .aac-settings-grid--tracking { grid-template-columns: repeat(2, minmax(0, 1fr)); overflow-y: auto; }
+  .aac-settings-grid--tracking .aac-setting { min-height: 140px; }
+}
+@media (max-height: 560px) {
+  .aac-shell { padding: 6px 8px; gap: 4px; }
+  .aac-header { min-height: 22px; }
+  .aac-page-heading { min-height: 32px; }
+  .aac-last { height: 46px; min-height: 46px; }
+  .aac-last .aac-tile { min-height: 40px; }
+  .aac-nav { min-height: 64px; }
+}

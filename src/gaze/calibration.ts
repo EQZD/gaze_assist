@@ -1,5 +1,6 @@
 import { CALIBRATION_VERSION } from '../../electron/calibrationSchema';
 import type { CalibrationProfile, GazeSample, ScreenPoint } from './types';
+import { GAZE_CALIBRATION_CONFIDENCE, GAZE_MAX_AGE_MS } from './types';
 import { predictGaze } from './estimator';
 
 export const CALIBRATION_TARGETS: ScreenPoint[] = [
@@ -18,11 +19,11 @@ export const VALIDATION_TARGETS: ScreenPoint[] = [
   { x: 0.25, y: 0.3 },
   { x: 0.75, y: 0.7 },
 ];
-// The narrowest home tiles are about a fifth of the viewport wide.
-// Each independent fixation must land inside half that width, leaving room for gutters.
 const MAX_HOLDOUT_ERROR = 0.085;
-const SETTLE_MS = 650;
-const SAMPLES_PER_TARGET = 14;
+const SETTLE_MS = 500;
+const MIN_OBSERVATION_MS = 360;
+const MAX_CALIBRATION_GAP_MS = 400;
+const SAMPLES_PER_TARGET = 12;
 
 export type CalibrationPhase = 'calibrating' | 'validating' | 'complete' | 'failed';
 
@@ -58,11 +59,14 @@ function summarize(samples: GazeSample[]): GazeSample {
   };
 }
 
-function stable(samples: GazeSample[], fixation: GazeSample): boolean {
-  const consistent = samples.filter((sample) =>
-    Math.abs(sample.x - fixation.x) < 0.055 && Math.abs(sample.y - fixation.y) < 0.075 &&
-    Math.hypot(sample.headX - fixation.headX, sample.headY - fixation.headY) < 0.06);
-  return consistent.length >= Math.ceil(samples.length * 0.8);
+function stableFixation(samples: GazeSample[]): GazeSample | null {
+  const center = summarize(samples);
+  const consistent = samples.filter((sample) => {
+    const irisDistance = Math.hypot((sample.x - center.x) / 0.016, (sample.y - center.y) / 0.022);
+    const poseDistance = Math.hypot(sample.headX - center.headX, sample.headY - center.headY);
+    return irisDistance < 1 && poseDistance < 0.06;
+  });
+  return consistent.length >= Math.ceil(samples.length * 0.8) ? summarize(consistent) : null;
 }
 
 function solve(matrix: number[][], output: number[]): number[] | null {
@@ -93,18 +97,34 @@ function fitProfile(
   const topY = (samples[1].y + samples[2].y) / 2;
   const bottomY = (samples[3].y + samples[4].y) / 2;
   if (Math.abs(rightX - leftX) < 0.025 || Math.abs(bottomY - topY) < 0.025) return null;
-  const features = samples.map((sample) => [sample.x, sample.y, sample.headX, sample.headY, 1]);
+  const observed = samples.map((sample) => [sample.x, sample.y, sample.headX, sample.headY]);
+  const centers = observed[0].map((_, i) => median(observed.map((row) => row[i])));
+  const scales = centers.map((center, i) => i < 2
+    ? Math.max(0.01, Math.sqrt(observed.reduce((sum, row) => sum + (row[i] - center) ** 2, 0) / observed.length))
+    : 0.1);
+  const features = observed.map((row) => [...row.map((value, i) => (value - centers[i]) / scales[i]), 1]);
+  // Nearly collinear iris responses cannot independently locate both screen axes.
+  const xEnergy = features.reduce((sum, [x]) => sum + x * x, 0);
+  const yEnergy = features.reduce((sum, [, y]) => sum + y * y, 0);
+  const cross = features.reduce((sum, [x, y]) => sum + x * y, 0);
+  if (cross * cross > 0.9 * xEnergy * yEnergy) return null;
+  // With only five targets, the head columns otherwise absorb noise or become a proxy for the target.
+  const penalty = [0.018, 0.018, 0.8, 0.8, 0];
   const normal = Array.from({ length: 5 }, (_, row) => Array.from({ length: 5 }, (_, column) =>
-    features.reduce((total, feature) => total + feature[row] * feature[column], 0) + (row === column && row < 4 ? 0.0001 : 0)));
-  const fit = (axis: 'x' | 'y') => solve(normal, Array.from({ length: 5 }, (_, row) =>
-    features.reduce((total, feature, index) => total + feature[row] * targets[index][axis], 0)));
+    features.reduce((total, feature) => total + feature[row] * feature[column], 0) + (row === column ? penalty[row] : 0)));
+  const fit = (axis: 'x' | 'y'): CalibrationProfile['coefficientsX'] | null => {
+    const normalized = solve(normal, Array.from({ length: 5 }, (_, row) =>
+      features.reduce((total, feature, index) => total + feature[row] * targets[index][axis], 0)));
+    if (!normalized) return null;
+    const [x, y, headX, headY] = scales.map((scale, i) => normalized[i] / scale);
+    return [x, y, headX, headY, normalized[4] - x * centers[0] - y * centers[1] - headX * centers[2] - headY * centers[3]];
+  };
   const coefficientsX = fit('x');
   const coefficientsY = fit('y');
   if (!coefficientsX || !coefficientsY || [...coefficientsX, ...coefficientsY].some((value) => !Number.isFinite(value) || Math.abs(value) > 100)) return null;
   return {
     version: CALIBRATION_VERSION, cameraId, screenWidth, screenHeight, createdAt: Date.now(),
-    coefficientsX: coefficientsX as CalibrationProfile['coefficientsX'],
-    coefficientsY: coefficientsY as CalibrationProfile['coefficientsY'],
+    coefficientsX, coefficientsY,
     baselineHeadX: samples[0].headX, baselineHeadY: samples[0].headY,
     ...(samples[0].faceCenterX !== undefined && samples[0].faceCenterY !== undefined && samples[0].faceScale !== undefined
       ? { baselineFaceCenterX: samples[0].faceCenterX, baselineFaceCenterY: samples[0].faceCenterY, baselineFaceScale: samples[0].faceScale }
@@ -137,6 +157,7 @@ export class CalibrationSession {
   private calibrationSamples: GazeSample[] = [];
   private largestValidationError = 0;
   private retryingValidation = false;
+  private retakingPoint = false;
   private candidate: CalibrationProfile | null = null;
   private message = 'Смотрите на точку';
   private lastSampleTimestamp = -Infinity;
@@ -162,7 +183,7 @@ export class CalibrationSession {
       target: this.phase === 'complete' || this.phase === 'failed' ? null : targets[this.index],
       targetIndex: this.index,
       targetCount: targets.length,
-      progress: this.samples.length / SAMPLES_PER_TARGET,
+      progress: Math.min(1, this.samples.length / SAMPLES_PER_TARGET),
       message: this.message,
       profile: this.phase === 'complete' ? this.candidate : null,
     };
@@ -171,41 +192,34 @@ export class CalibrationSession {
   add(sample: GazeSample | null, nowMs: number): CalibrationState {
     if (this.phase === 'complete' || this.phase === 'failed') return this.getState();
     if (!Number.isFinite(nowMs)) return this.getState();
-    if (!sample || sample.blink || sample.confidence < 0.58 || nowMs - sample.timestampMs > 180 ||
+    if (!sample || sample.blink || sample.confidence < GAZE_CALIBRATION_CONFIDENCE || nowMs - sample.timestampMs > GAZE_MAX_AGE_MS ||
       sample.timestampMs > nowMs + 50 || ![sample.x, sample.y, sample.headX, sample.headY, sample.confidence, sample.timestampMs,
         sample.faceCenterX ?? 0, sample.faceCenterY ?? 0, sample.faceScale ?? 1].every(Number.isFinite)) {
-      this.stableSince = null;
-      this.samples = [];
+      if (!sample || nowMs - this.lastSampleTimestamp > MAX_CALIBRATION_GAP_MS) this.resetCapture();
       this.message = 'Найдите лицо и смотрите на точку';
       return this.getState();
     }
     if (sample.timestampMs <= this.lastSampleTimestamp) return this.getState();
-    if (sample.timestampMs - this.lastSampleTimestamp > 180) {
-      this.stableSince = null;
-      this.samples = [];
-    }
+    if (sample.timestampMs - this.lastSampleTimestamp > MAX_CALIBRATION_GAP_MS) this.resetCapture();
     this.lastSampleTimestamp = sample.timestampMs;
     if (this.stableSince === null) {
-      this.stableSince = nowMs;
-      this.samples = [];
-      this.message = this.retryingValidation ? 'Повторяем эту точку. Смотрите в её центр.' : 'Удерживайте взгляд на центре точки';
+      this.stableSince = sample.timestampMs;
+      this.message = this.retryingValidation || this.retakingPoint ? 'Повторяем эту точку. Смотрите в её центр.' : 'Удерживайте взгляд на центре точки';
       return this.getState();
     }
-    if (nowMs - this.stableSince < SETTLE_MS) return this.getState();
+    if (sample.timestampMs - this.stableSince < SETTLE_MS) return this.getState();
     this.samples.push(sample);
-    if (this.samples.length < SAMPLES_PER_TARGET) return this.getState();
-    const fixation = summarize(this.samples);
-    if (!stable(this.samples, fixation)) {
-      this.samples = [];
-      this.stableSince = nowMs;
+    if (this.samples.length < SAMPLES_PER_TARGET || sample.timestampMs - this.samples[0].timestampMs < MIN_OBSERVATION_MS) return this.getState();
+    const fixation = stableFixation(this.samples);
+    if (!fixation) {
+      this.resetCapture();
       this.message = 'Держите голову неподвижно';
       return this.getState();
     }
 
     if (this.phase === 'calibrating') {
-      this.calibrationSamples.push(fixation);
-      this.index += 1;
-      if (this.index === this.targets.length) {
+      this.calibrationSamples[this.index] = fixation;
+      if (this.retakingPoint || this.index + 1 === this.targets.length) {
         if (this.pattern === 'quick' && this.previous) {
           const measured = predictGaze(fixation, this.previous);
           const offsetX = this.targets[0].x - measured.x;
@@ -219,8 +233,34 @@ export class CalibrationSession {
               ? { baselineFaceCenterX: fixation.faceCenterX, baselineFaceCenterY: fixation.faceCenterY, baselineFaceScale: fixation.faceScale } : {}),
             createdAt: Date.now(), validationError: 0,
           };
-          if ([...this.candidate.coefficientsX, ...this.candidate.coefficientsY].some((value) => !Number.isFinite(value) || Math.abs(value) >= 100)) this.candidate = null;
-        } else this.candidate = fitProfile(this.calibrationSamples, this.targets, this.cameraId, this.screenWidth, this.screenHeight);
+          if (Math.hypot(offsetX, offsetY) > 0.18 ||
+            [...this.candidate.coefficientsX, ...this.candidate.coefficientsY].some((value) => !Number.isFinite(value) || Math.abs(value) >= 100)) {
+            this.candidate = null;
+          }
+        } else {
+          this.candidate = fitProfile(this.calibrationSamples, this.targets, this.cameraId, this.screenWidth, this.screenHeight);
+          if (this.candidate) {
+            const fitted = this.candidate;
+            let worst = MAX_HOLDOUT_ERROR;
+            let worstIndex = -1;
+            for (const [index, measurement] of this.calibrationSamples.entries()) {
+              const expected = this.targets[index];
+              const position = predictGaze(measurement, fitted);
+              const error = Math.hypot(position.x - expected.x, position.y - expected.y);
+              if (error > worst) { worst = error; worstIndex = index; }
+            }
+            if (worstIndex !== -1) {
+              this.candidate = null;
+              if (!this.retakingPoint) {
+                this.retakingPoint = true;
+                this.index = worstIndex;
+                this.resetCapture();
+                this.message = 'Повторяем эту точку. Смотрите в её центр.';
+                return this.getState();
+              }
+            }
+          }
+        }
         if (!this.candidate) {
           this.phase = 'failed';
           this.message = 'Недостаточно различаются направления взгляда. Повторите калибровку.';
@@ -229,7 +269,7 @@ export class CalibrationSession {
           this.index = 0;
           this.message = 'Проверка точности';
         }
-      }
+      } else this.index += 1;
     } else if (this.candidate) {
       const point = predictGaze(fixation, this.candidate);
       const target = VALIDATION_TARGETS[this.index];
@@ -255,8 +295,12 @@ export class CalibrationSession {
         } else this.message = 'Смотрите на следующую точку';
       }
     }
+    this.resetCapture();
+    return this.getState();
+  }
+
+  private resetCapture(): void {
     this.samples = [];
     this.stableSince = null;
-    return this.getState();
   }
 }

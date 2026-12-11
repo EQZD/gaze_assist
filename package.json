@@ -1,6 +1,6 @@
 {
   "name": "gaze-assistant",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "productName": "Gaze Assistant",
   "engines": { "node": ">=22.12.0" },

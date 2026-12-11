@@ -23,7 +23,15 @@ export interface GazePoint {
   y: number;
   confidence: number;
   timestampMs: number;
+  /** Adaptive tracking has observed a settled fixation. Undefined for legacy points. */
+  fixated?: boolean;
 }
+
+export const GAZE_MAX_AGE_MS = 180;
+export const GAZE_DWELL_GRACE_MS = 500;
+export const GAZE_CURSOR_HOLD_MS = 900;
+export const GAZE_MIN_CONFIDENCE = 0.48;
+export const GAZE_CALIBRATION_CONFIDENCE = 0.58;
 
 export interface ScreenPoint {
   x: number;

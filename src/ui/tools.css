@@ -1,7 +1,8 @@
 .aac-grid--tools { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.aac-grid--tools .aac-tile:last-child { grid-column: span 2; }
 .aac-settings-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .aac-tool-nav { min-height: clamp(42px, 7vh, 56px); }
-.aac-nav.aac-tool-nav .aac-tile { flex: 0 1 190px; }
+.aac-nav.aac-tool-nav .aac-tile { flex: 1 1 190px; }
 .aac-tool-nav .aac-tile:last-child { margin-left: auto; }
 .aac-nav.aac-tool-nav .aac-toast { position: static; flex: 0 1 auto; max-width: min(55vw, 580px); padding-block: 4px; }
 .aac-nav .aac-tile__label { overflow-wrap: normal; }
@@ -36,6 +37,7 @@
 [data-theme='dark'] :is(.aac-heading-aside, .aac-overline, .aac-last__caption, .aac-setting__label, .aac-tile__detail,
   .aac-help-screen p, .aac-shell--paused p, .station-kicker, .readings dt, .aac-form-card label, .aac-custom-list p,
   .keyboard-heading span, .medical-heading p, .medical-review__copy span, .profile-name small) { color: #b9d8d2; }
+[data-theme='dark'] .aac-setting__hint { color: #b9d8d2; }
 [data-theme='dark'] .station-note { color: #ffd2bc; }
 [data-theme='dark'] :is(.aac-header__status, .aac-header__telegram, .aac-tile, .aac-nav .aac-tile, .aac-setting,
   .aac-form-card, .aac-tab, .aac-last, .aac-form-card input, .aac-form-card textarea, .aac-custom-row button,

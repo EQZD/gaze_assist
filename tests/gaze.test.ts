@@ -88,6 +88,9 @@ test('five point calibration validates on independent targets and restores from 
   const incompatible = validateCalibrationProfile({ ...result.profile, version: 1 });
   assert.ok(incompatible, 'old settings must still load');
   assert.equal(calibrationNeedsRepeat(incompatible, 'camera-1', 1920, 1080), true);
+  const previous = validateCalibrationProfile({ ...result.profile, version: 2 });
+  assert.ok(previous, 'the 0.3.0 profile must still load');
+  assert.equal(calibrationNeedsRepeat(previous, 'camera-1', 1920, 1080), true);
   assert.equal(validateCalibrationProfile({ ...result.profile, unexpected: 'data' }), null);
   assert.equal(validateCalibrationProfile({ ...result.profile, coefficientsX: [1, 2, Number.NaN, 4, 5] }), null);
   const original = { ...result.profile, coefficientsX: [...result.profile.coefficientsX] as CalibrationProfile['coefficientsX'] };
@@ -184,22 +187,42 @@ test('a missed validation fixation repeats that point and can recover without re
   assert.equal(session.getState().phase, 'complete');
 });
 
-test('calibration rejects directionless samples and resets on blink', () => {
+test('calibration skips a brief blink, resets on face loss, and rejects directionless samples', () => {
   const session = new CalibrationSession('camera-1', 1280, 720);
   const target = session.getState().target!;
   let time = 0;
-  for (let i = 0; i < 28; i += 1) {
+  for (let i = 0; i < 22; i += 1) {
     time += 33;
     session.add(sample(target, time), time);
   }
-  assert.ok(session.getState().progress > 0);
+  const acquired = session.getState().progress;
+  assert.ok(acquired > 0 && acquired < 1);
   session.add({ ...sample(target, time + 33), blink: true }, time + 33);
+  assert.equal(session.getState().progress, acquired);
+  session.add(null, time + 66);
   assert.equal(session.getState().progress, 0);
   time += 1200;
   while (session.getState().phase === 'calibrating') {
     time = acquireTarget(session, { x: 0.5, y: 0.5 }, time);
   }
   assert.equal(session.getState().phase, 'failed');
+});
+
+test('calibration retakes a bad fitted target and tolerates isolated iris outliers', () => {
+  const session = new CalibrationSession('camera', 1366, 768);
+  let time = 0;
+  const wrongCenter = { x: 0.7, y: 0.5 };
+  time = acquireTarget(session, wrongCenter, time);
+  for (let index = 1; index < 5; index++) {
+    time = acquireTarget(session, session.getState().target!, time, (target, stamp) => {
+      const measured = sample(target, stamp);
+      return stamp % 10 === 0 ? { ...measured, x: measured.x + 0.06 } : measured;
+    });
+  }
+  assert.equal(session.getState().targetIndex, 0);
+  assert.match(session.getState().message, /Повторяем/u);
+  while (session.getState().target) time = acquireTarget(session, session.getState().target!, time);
+  assert.equal(session.getState().phase, 'complete', session.getState().message);
 });
 
 test('calibration requires fresh consecutive frames and ignores malformed timestamps', () => {

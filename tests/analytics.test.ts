@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  comparableRuns, formatAnalyticsCsv, median, summarizeAnalyticsRun, validateAnalyticsRun,
+  comparableRuns, formatAnalyticsCsv, median, summarizeAnalyticsRun, summarizeFixation, validateAnalyticsRun,
   type AnalyticsRun,
 } from '../electron/analyticsData';
 
@@ -32,11 +32,27 @@ test('computes only measured acquisition, error, and tracking values', () => {
   assert.deepEqual(summarizeAnalyticsRun(run()), {
     completed: 7, total: 8, errors: 2, misses: 1, successPercent: 87.5, meanAcquireMs: 100, medianAcquireMs: 100,
     meanFps: 30, validFramePercent: 2 / 3 * 100, meanStability: 0.7,
+    meanJitterPx: null, meanTargetErrorPx: null, meanFixationMs: null,
   });
   const empty = run();
   empty.readings = [];
   assert.equal(summarizeAnalyticsRun(empty).meanFps, null);
   assert.equal(summarizeAnalyticsRun(empty).validFramePercent, null);
+});
+
+test('fixation metrics distinguish jitter around a consistent offset from distance to the center', () => {
+  const results = summarizeFixation([{ x: 10, y: -3 }, { x: 10, y: 0 }, { x: 10, y: 3 }]);
+  assert.equal(results.jitterPx, Math.sqrt(6));
+  assert.ok(results.meanErrorPx! > 10);
+  assert.deepEqual(summarizeFixation([{ x: 10, y: 0 }]), { jitterPx: null, meanErrorPx: null });
+  const trial = run();
+  trial.attempts[0].measurements = { ...results, fixationMs: 50 };
+  assert.equal(validateAnalyticsRun(trial), trial);
+  assert.equal(summarizeAnalyticsRun(trial).meanJitterPx, results.jitterPx);
+  assert.equal(summarizeAnalyticsRun(trial).meanFixationMs, 50);
+  assert.match(formatAnalyticsCsv([trial]), /"target_jitter_css_px"/u);
+  trial.attempts[0].measurements.jitterPx = -1;
+  assert.equal(validateAnalyticsRun(trial), null);
 });
 
 test('only opposite algorithms with identical trial conditions are comparable', () => {

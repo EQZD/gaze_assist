@@ -234,6 +234,9 @@ if (!hasInstanceLock) {
         (!details || !('mediaType' in details) || details.mediaType === 'video'));
     const store = new SettingsStore(app.getPath('userData'));
     await store.load();
+    if (process.argv.includes('--show-gaze-cursor') && !store.getSettings().showGazeCursor) {
+      await store.saveSettings({ showGazeCursor: true });
+    }
     registerIpc(store);
     blockerId = powerSaveBlocker.start('prevent-display-sleep');
     createWindow(store);

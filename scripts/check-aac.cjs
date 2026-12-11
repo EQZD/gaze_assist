@@ -59,7 +59,7 @@ async function checkAac(client, { click, waitFor, inspectLayout, userData }) {
   const catalogue = await client.evaluate('window.gaze.getPhrases()');
   assert.ok(catalogue.length >= 30);
   assert.equal(new Set(catalogue).size, catalogue.length);
-  assert.equal(await client.evaluate('document.querySelectorAll(".aac-grid--home button").length'), 6);
+  assert.equal(await client.evaluate('document.querySelectorAll(".aac-grid--home button").length'), 4);
   assert.equal(await client.evaluate('typeof window.require'), 'undefined');
 
   // Exercise the actual platform first. If it has no Russian voice, verify the visual fallback.
@@ -93,19 +93,24 @@ async function checkAac(client, { click, waitFor, inspectLayout, userData }) {
   await waitFor(() => client.evaluate('document.activeElement.textContent === "Категории"'), 'keyboard focus moves to the category heading');
   await key(client, 'Tab');
   assert.equal(await client.evaluate('document.activeElement.dataset.gazeId'), 'category-0');
-  assert.equal(await client.evaluate('document.querySelectorAll(".aac-grid--categories button").length'), 7);
+  assert.equal(await client.evaluate('document.querySelectorAll(".aac-grid--categories button").length'), 8);
   await click(client, 'category-2', true);
   await click(client, 'phrase-Еда и напитки-0-0');
   assert.equal(await client.evaluate(lastPhrase), 'Хочу пить');
+  await click(client, 'nav-categories');
+  await click(client, 'category-suggestions');
+  const suggestionLabels = 'Array.from(document.querySelectorAll(".aac-grid--suggestions .aac-tile__label"), label => label.textContent)';
+  const suggestionsBefore = await client.evaluate(suggestionLabels);
   await click(client, 'suggest-0');
   assert.equal(await client.evaluate(lastPhrase), 'Хочу есть');
+  assert.deepEqual(await client.evaluate(suggestionLabels), suggestionsBefore, 'suggestion slots stay fixed when a phrase is spoken');
 
   await click(client, 'nav-pause');
   assert.deepEqual(await client.evaluate('Array.from(document.querySelectorAll(".aac-shell--paused button"), b => b.dataset.gazeId)'), ['resume-gaze']);
   await key(client, 'Tab');
   assert.equal(await client.evaluate('document.activeElement.dataset.gazeId'), 'resume-gaze');
   await key(client, 'Enter');
-  await waitFor(async () => await client.evaluate(heading) === 'Еда и напитки', 'resuming returns to the former screen');
+  await waitFor(async () => await client.evaluate(heading) === 'Подсказки', 'resuming returns to the former screen');
 
   await click(client, 'nav-settings');
   await click(client, 'settings-tab-speech');
