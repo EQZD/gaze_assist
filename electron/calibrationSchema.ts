@@ -1,7 +1,7 @@
-export const CALIBRATION_VERSION = 2;
+export const CALIBRATION_VERSION = 3;
 
 export interface CalibrationProfile {
-  version: 1 | typeof CALIBRATION_VERSION;
+  version: 1 | 2 | typeof CALIBRATION_VERSION;
   cameraId: string;
   screenWidth: number;
   screenHeight: number;
@@ -33,7 +33,7 @@ export function validateCalibrationProfile(input: unknown): CalibrationProfile |
     (value.baselineFaceCenterX as number) < 0 || (value.baselineFaceCenterX as number) > 1 ||
     (value.baselineFaceCenterY as number) < 0 || (value.baselineFaceCenterY as number) > 1 ||
     (value.baselineFaceScale as number) < 0.05 || (value.baselineFaceScale as number) > 2)) return null;
-  if ((value.version !== 1 && value.version !== CALIBRATION_VERSION) || typeof value.cameraId !== 'string' || value.cameraId.length > 256 ||
+  if ((value.version !== 1 && value.version !== 2 && value.version !== CALIBRATION_VERSION) || typeof value.cameraId !== 'string' || value.cameraId.length > 256 ||
     typeof value.screenWidth !== 'number' || !Number.isInteger(value.screenWidth) || value.screenWidth < 320 || value.screenWidth > 16000 ||
     typeof value.screenHeight !== 'number' || !Number.isInteger(value.screenHeight) || value.screenHeight < 240 || value.screenHeight > 16000 ||
     typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt) || value.createdAt < 0 ||

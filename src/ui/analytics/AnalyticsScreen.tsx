@@ -1,59 +1,65 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import type { Language } from '../../../electron/contracts';
+import { GAZE_MAX_AGE_MS } from '../../gaze/types';
 import {
-  comparableRuns, summarizeAnalyticsRun,
+  comparableRuns, summarizeAnalyticsRun, summarizeFixation,
   type AnalyticsAlgorithm, type AnalyticsAttempt, type AnalyticsConfiguration,
-  type AnalyticsReading, type AnalyticsRun,
+  type AnalyticsFrame, type AnalyticsReading, type AnalyticsRun,
 } from '../../../electron/analyticsData';
 import './analytics.css';
 
 const TARGET_COUNT = 8;
 const TARGET_TIMEOUT_MS = 10000;
+const FIXATION_CONFIRM_MS = 200;
+const JITTER_WINDOW_MS = 700;
 const clock = () => Math.round(performance.timeOrigin + performance.now());
 
 const copy: Record<Language, Record<string, string>> = {
   RU: {
     title: 'Аналитика взгляда', back: 'Назад', start: 'Начать сравнение', next: 'Запустить второй режим',
-    standard: 'Обычный', adaptive: 'Адаптивный', ready: 'Готово к тесту', unavailable: 'Сначала включите отслеживание взгляда.',
-    instructions: 'Смотрите на подсвеченную кнопку. Каждая цель активируется только удержанием взгляда. Мышь и клавиатура не засчитываются.',
+    standard: 'Прежний фильтр', adaptive: 'Стабилизированный', ready: 'Готово к тесту', unavailable: 'Сначала включите отслеживание взгляда.',
+    instructions: 'Смотрите в центр подсвеченной кнопки и удерживайте взгляд до её выбора.',
     target: 'Цель', trial: 'Тест', of: 'из', stop: 'Остановить', export: 'Экспорт CSV',
     completed: 'Успешно', errors: 'Ошибки', misses: 'Пропуски', median: 'Медиана выбора', mean: 'Среднее время', calibration: 'Ошибка калибровки', methodTitle: 'Методика',
     fps: 'Средний FPS', validity: 'Корректные кадры', stability: 'Стабильность',
+    jitter: 'Дрожание', targetError: 'Отклонение от центра', fixation: 'До фиксации', pixels: 'пкс', milliseconds: 'мс',
     noData: 'Нет данных', waiting: 'Ожидание взгляда', saved: 'Результат сохранён.',
     saveError: 'Не удалось сохранить результат.', exportError: 'Не удалось экспортировать CSV.',
     interrupted: 'Тест прерван: условия изменились. Начните сравнение заново.',
     comparable: 'Оба режима протестированы при одинаковых настройках, размере окна и последовательности целей.',
     notComparable: 'Результаты нельзя сравнить: условия тестов отличаются.',
-    method: 'Методика: 8 случайных разных целей в сетке 3×3. На каждую цель даётся 10 секунд. Считаются только реальные активации взглядом; неверная кнопка — ошибка, истечение времени — пропуск. Время выбора — от появления цели до успешной активации. FPS, доля корректных кадров и стабильность берутся из кадров отслеживания во время теста. Порядок режимов случайный; это описательное сравнение, не доказательство преимущества алгоритма.',
+    method: 'В каждой серии 8 целей, по 10 секунд на цель. Считаются активации взглядом. Выбор соседней кнопки считается ошибкой, истечение времени — пропуском. Время до фиксации измеряется от появления цели до 200 мс непрерывного взгляда в её пределах. Для выбранных целей дрожание и отклонение вычисляются за последние 700 мс по несмещённым к кнопкам координатам. Расстояния указаны в CSS-пикселях.',
   },
   KZ: {
     title: 'Көзқарас талдауы', back: 'Артқа', start: 'Салыстыруды бастау', next: 'Екінші режимді іске қосу',
-    standard: 'Қалыпты', adaptive: 'Бейімделетін', ready: 'Сынаққа дайын', unavailable: 'Алдымен көзқарасты бақылауды қосыңыз.',
-    instructions: 'Ерекшеленген батырмаға қараңыз. Әр мақсат тек көзқарасты ұстап тұру арқылы іске қосылады. Тінтуір мен пернетақта есептелмейді.',
+    standard: 'Бұрынғы сүзгі', adaptive: 'Тұрақтандырылған', ready: 'Сынаққа дайын', unavailable: 'Алдымен көзқарасты бақылауды қосыңыз.',
+    instructions: 'Ерекшеленген батырманың ортасына таңдалғанша қарап тұрыңыз.',
     target: 'Мақсат', trial: 'Сынақ', of: '/', stop: 'Тоқтату', export: 'CSV шығару',
     completed: 'Сәтті', errors: 'Қателер', misses: 'Өткізулер', median: 'Таңдау медианасы', mean: 'Орташа уақыт', calibration: 'Калибрлеу қатесі', methodTitle: 'Әдістеме',
     fps: 'Орташа FPS', validity: 'Жарамды кадрлар', stability: 'Тұрақтылық',
+    jitter: 'Діріл', targetError: 'Ортадан ауытқу', fixation: 'Бекітуге дейін', pixels: 'пиксель', milliseconds: 'мс',
     noData: 'Дерек жоқ', waiting: 'Көзқарас күтілуде', saved: 'Нәтиже сақталды.',
     saveError: 'Нәтижені сақтау мүмкін болмады.', exportError: 'CSV шығару мүмкін болмады.',
     interrupted: 'Шарттар өзгерді. Салыстыруды қайта бастаңыз.',
     comparable: 'Екі режим бірдей баптау, терезе өлшемі және мақсаттар ретімен сыналды.',
     notComparable: 'Сынақ шарттары әртүрлі; нәтижелер салыстырылмайды.',
-    method: 'Әдістеме: 3×3 тордағы 8 кездейсоқ, қайталанбайтын мақсат. Әр мақсатқа 10 секунд беріледі. Тек нақты көзқараспен іске қосулар есептеледі; қате батырма — қате, уақыт бітуі — өткізу. Таңдау уақыты мақсат шыққаннан дұрыс іске қосылғанға дейін өлшенеді. FPS, жарамды кадр үлесі және тұрақтылық сынақ кезіндегі бақылау кадрларынан алынады. Режимдер реті кездейсоқ; бұл сипаттамалық салыстыру.',
+    method: 'Әр серияда 8 мақсат бар. Әр мақсатқа 10 секунд беріледі. Көзқараспен таңдау есептеледі. Басқа батырма — қате, уақыт бітуі — өткізу. Бекіту уақыты мақсат шыққаннан оған 200 мс бойы үздіксіз қарағанға дейін өлшенеді. Таңдалған мақсаттар үшін соңғы 700 мс бойынша діріл мен ортадан ауытқу CSS пиксельдерімен есептеледі.',
   },
   EN: {
     title: 'Gaze analytics', back: 'Back', start: 'Start comparison', next: 'Run second mode',
-    standard: 'Standard', adaptive: 'Adaptive', ready: 'Ready to test', unavailable: 'Enable gaze tracking first.',
-    instructions: 'Look at the highlighted button. Each target activates only after gaze dwell. Mouse and keyboard clicks are not counted.',
+    standard: 'Previous filter', adaptive: 'Stabilized filter', ready: 'Ready to test', unavailable: 'Enable gaze tracking first.',
+    instructions: 'Look at the center of the highlighted button until it activates.',
     target: 'Target', trial: 'Trial', of: 'of', stop: 'Stop', export: 'Export CSV',
     completed: 'Completed', errors: 'Wrong selections', misses: 'Misses', median: 'Median time', mean: 'Mean time', calibration: 'Calibration error', methodTitle: 'Methodology',
     fps: 'Mean FPS', validity: 'Valid frames', stability: 'Stability',
+    jitter: 'Jitter', targetError: 'Distance from center', fixation: 'Time to fixation', pixels: 'px', milliseconds: 'ms',
     noData: 'No data', waiting: 'Waiting for gaze', saved: 'Result saved.',
     saveError: 'Could not save result.', exportError: 'Could not export CSV.',
     interrupted: 'Trial interrupted because conditions changed. Start the comparison again.',
     comparable: 'Both modes used the same settings, viewport, and target sequence.',
     notComparable: 'Trial conditions differ, so results cannot be compared.',
-    method: 'Method: 8 distinct random targets in a 3×3 grid, with 10 seconds per target. Only actual gaze dwell activations count. A wrong button is an error; time expiry is a miss. Acquisition time runs from target display to successful activation. FPS, valid frame rate, and stability come from tracking frames captured during the trial. Mode order is randomized. This is a descriptive comparison, not proof that one algorithm is superior.',
+    method: 'Each run contains 8 targets with a 10-second limit. A wrong gaze selection counts as an error, and a timeout counts as a miss. Time to fixation ends after 200 ms of continuous gaze inside the target. On acquired targets, jitter and error use the final 700 ms of unsnapped gaze coordinates in CSS pixels.',
   },
 };
 
@@ -70,7 +76,16 @@ interface ActiveTrial {
   readings: AnalyticsReading[];
   viewport: { width: number; height: number };
   configuration: AnalyticsConfiguration;
+  observation: TargetObservation;
 }
+
+interface TargetObservation {
+  insideSince: number | null;
+  fixationMs: number | null;
+  offsets: { x: number; y: number; time: number }[];
+}
+
+const newObservation = (): TargetObservation => ({ insideSince: null, fixationMs: null, offsets: [] });
 
 interface PairState {
   pairId: string;
@@ -83,7 +98,7 @@ export interface AnalyticsScreenProps {
   language: Language;
   onBack: () => void;
   trackingReady: boolean;
-  frameReading: AnalyticsReading | null;
+  frameReading: AnalyticsFrame | null;
   configuration: AnalyticsConfiguration;
   onSetAlgorithm: (algorithm: AnalyticsAlgorithm | null) => void;
   runs: AnalyticsRun[];
@@ -116,6 +131,7 @@ export default function AnalyticsScreen({ language, onBack, trackingReady, frame
   const [saving, setSaving] = useState(false);
   const [methodOpen, setMethodOpen] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
+  const targetGrid = useRef<HTMLDivElement>(null);
   const lastReadingTime = useRef<number | null>(null);
   const configKey = JSON.stringify(configuration);
   useEffect(() => { title.current?.focus({ preventScroll: true }); }, []);
@@ -138,7 +154,29 @@ export default function AnalyticsScreen({ language, onBack, trackingReady, frame
     if (!frameReading || !activeRef.current || frameReading.timestampMs === lastReadingTime.current) return;
     lastReadingTime.current = frameReading.timestampMs;
     const trial = activeRef.current;
-    if (trial.readings.length < 30000 && Number.isFinite(frameReading.fps)) trial.readings.push(frameReading);
+    const { position, ...reading } = frameReading;
+    const time = Math.round(performance.timeOrigin + reading.timestampMs);
+    if (time < trial.targetStartedAtMs) return;
+    if (trial.readings.length < 30000 && Number.isFinite(reading.fps)) trial.readings.push(reading);
+    const bounds = targetGrid.current?.children[trial.sequence[trial.index]]?.getBoundingClientRect();
+    const observation = trial.observation;
+    const x = position ? position.x * trial.viewport.width : NaN;
+    const y = position ? position.y * trial.viewport.height : NaN;
+    if (!bounds || !reading.valid || !(x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom)) {
+      observation.insideSince = null;
+      observation.offsets.length = 0;
+      return;
+    }
+    if (time - (observation.offsets.at(-1)?.time ?? -Infinity) > GAZE_MAX_AGE_MS) {
+      observation.insideSince = time;
+      observation.offsets.length = 0;
+    }
+    observation.offsets.push({ x: x - bounds.left - bounds.width / 2, y: y - bounds.top - bounds.height / 2, time });
+    while (observation.offsets[0].time < time - JITTER_WINDOW_MS) observation.offsets.shift();
+    if (observation.fixationMs === null && observation.insideSince !== null && observation.offsets.length >= 3 &&
+      time - observation.insideSince >= FIXATION_CONFIRM_MS) {
+      observation.fixationMs = time - trial.targetStartedAtMs;
+    }
   }, [frameReading]);
 
   useEffect(() => {
@@ -197,12 +235,15 @@ export default function AnalyticsScreen({ language, onBack, trackingReady, frame
       targetIndex: trial.sequence[trial.index], startedAtMs: trial.targetStartedAtMs,
       acquiredAtMs, elapsedMs: acquiredAtMs === null ? null : acquiredAtMs - trial.targetStartedAtMs,
       errors: trial.errors, missed,
+      ...(missed ? {} : { measurements: {
+        ...summarizeFixation(trial.observation.offsets), fixationMs: trial.observation.fixationMs,
+      } }),
     };
     const attempts = [...trial.attempts, attempt];
     if (trial.index === TARGET_COUNT - 1) {
       void finish(trial, attempts);
     } else {
-      updateActive({ ...trial, attempts, index: trial.index + 1, targetStartedAtMs: clock(), errors: 0 });
+      updateActive({ ...trial, attempts, index: trial.index + 1, targetStartedAtMs: clock(), errors: 0, observation: newObservation() });
     }
   }
 
@@ -238,7 +279,7 @@ export default function AnalyticsScreen({ language, onBack, trackingReady, frame
     lastReadingTime.current = null;
     onSetAlgorithm(algorithm);
     updateActive({ id: uuid(), pairId, algorithm, sequence, startedAtMs, targetStartedAtMs: startedAtMs,
-      index: 0, errors: 0, attempts: [], readings: [],
+      index: 0, errors: 0, attempts: [], readings: [], observation: newObservation(),
       viewport: { width: window.innerWidth, height: window.innerHeight },
       configuration: { ...configuration },
     });
@@ -261,6 +302,7 @@ export default function AnalyticsScreen({ language, onBack, trackingReady, frame
     ? runs.filter((run) => run.id === latest.id || comparableRuns(run, latest)) : [];
   const remaining = active ? Math.max(0, Math.ceil((TARGET_TIMEOUT_MS - (now - active.targetStartedAtMs)) / 1000)) : 0;
   const fmt = (value: number | null, digits = 0) => value === null ? t('noData') : value.toFixed(digits);
+  const unit = (value: number | null, label: string, digits = 0) => value === null ? t('noData') : `${fmt(value, digits)} ${t(label)}`;
 
   return <section className={`analytics-screen${active ? ' analytics-screen--trial' : ''}`}>
     <header className="analytics-head">
@@ -277,7 +319,7 @@ export default function AnalyticsScreen({ language, onBack, trackingReady, frame
         <span>{remaining} s</span>
         <button type="button" className="analytics-action" data-gaze-id="analytics-stop" onClick={abort}>{t('stop')}</button>
       </div>
-      <div className="analytics-grid">
+      <div className="analytics-grid" ref={targetGrid}>
         {Array.from({ length: 9 }, (_, index) => <button type="button" key={index}
           data-gaze-id={`analytics-target-${index}`} className={`analytics-target ${active.sequence[active.index] === index ? 'analytics-target--active' : ''}`}
           aria-label={`${t('target')} ${index + 1}`} onClick={(event) => handleTargetClick(event, index)}>
@@ -304,8 +346,11 @@ export default function AnalyticsScreen({ language, onBack, trackingReady, frame
               <div><dt>{t('completed')}</dt><dd>{summary.completed}/{summary.total} · {fmt(summary.successPercent, 1)}%</dd></div>
               <div><dt>{t('errors')}</dt><dd>{summary.errors}</dd></div>
               <div><dt>{t('misses')}</dt><dd>{summary.misses}</dd></div>
-              <div><dt>{t('median')}</dt><dd>{fmt(summary.medianAcquireMs)} ms</dd></div>
-              <div><dt>{t('mean')}</dt><dd>{fmt(summary.meanAcquireMs)} ms</dd></div>
+              <div><dt>{t('median')}</dt><dd>{unit(summary.medianAcquireMs, 'milliseconds')}</dd></div>
+              <div><dt>{t('mean')}</dt><dd>{unit(summary.meanAcquireMs, 'milliseconds')}</dd></div>
+              <div><dt>{t('fixation')}</dt><dd>{unit(summary.meanFixationMs, 'milliseconds')}</dd></div>
+              <div><dt>{t('jitter')}</dt><dd>{unit(summary.meanJitterPx, 'pixels', 1)}</dd></div>
+              <div><dt>{t('targetError')}</dt><dd>{unit(summary.meanTargetErrorPx, 'pixels', 1)}</dd></div>
               <div><dt>{t('calibration')}</dt><dd>{run.configuration.calibrationError === null ? t('noData') : `${fmt(run.configuration.calibrationError * 100, 1)}%`}</dd></div>
               <div><dt>{t('fps')}</dt><dd>{fmt(summary.meanFps, 1)}</dd></div>
               <div><dt>{t('validity')}</dt><dd>{fmt(summary.validFramePercent, 1)}%</dd></div>

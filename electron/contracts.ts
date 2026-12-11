@@ -4,6 +4,7 @@ import type { AnalyticsRun } from './analyticsData';
 
 export type Language = "RU" | "KZ" | "EN";
 export type TrackingAlgorithm = 'standard' | 'adaptive';
+export type TrackingPreset = 'stable' | 'balanced' | 'fast';
 export type CalibrationPattern = 'five' | 'nine' | 'quick';
 
 export interface SpeechSettings {
@@ -25,6 +26,8 @@ export interface AppSettings {
   dwellOverrideMs: number | null;
   sensitivity: number;
   trackingAlgorithm: TrackingAlgorithm;
+  trackingPreset: TrackingPreset;
+  showGazeCursor: boolean;
   gazeMode: GazeMode;
   language: Language;
   speech: SpeechSettings;

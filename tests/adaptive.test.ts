@@ -9,13 +9,25 @@ import { localVoices } from '../src/ui/speech';
 
 test('gaze accuracy maps to the required layouts and dwell times', () => {
   assert.deepEqual([0.035, 0.06, 0.085].map((error) => gazeModes[recommendGazeMode(error)]), [
-    { buttons: 9, dwellMs: 1200 }, { buttons: 6, dwellMs: 1800 }, { buttons: 4, dwellMs: 2500 },
+    { buttons: 9, dwellMs: 2000 }, { buttons: 6, dwellMs: 2000 }, { buttons: 4, dwellMs: 2000 },
   ]);
   const { gazeMode, phraseHistory, language, ...previous } = DEFAULT_SETTINGS;
-  assert.equal(validateStoredSettings(previous).gazeMode, 'medium');
+  assert.equal(validateStoredSettings(previous).gazeMode, 'low');
   assert.equal(validateStoredSettings(previous).language, 'RU');
   assert.throws(() => validateSettingsPatch({ gazeMode: 'invalid' }));
   assert.throws(() => validateSettingsPatch({ language: 'other' }));
+});
+
+test('defaults show the cursor and enable the stable filter while preserving user controls', () => {
+  const { trackingPreset, showGazeCursor, ...old } = DEFAULT_SETTINGS;
+  const migrated = validateStoredSettings({ ...old, trackingAlgorithm: 'standard', gazeMode: 'high', dwellOverrideMs: 2500 });
+  assert.deepEqual([migrated.trackingPreset, migrated.trackingAlgorithm, migrated.showGazeCursor], ['stable', 'adaptive', true]);
+  assert.equal(validateStoredSettings({ ...migrated, showGazeCursor: false }).showGazeCursor, false);
+  assert.equal(migrated.gazeMode, 'high');
+  assert.equal(migrated.dwellOverrideMs, 2500);
+  assert.equal(validateStoredSettings({ ...migrated, trackingAlgorithm: 'standard' }).trackingAlgorithm, 'standard');
+  assert.throws(() => validateSettingsPatch({ trackingPreset: 'unknown' }));
+  assert.throws(() => validateSettingsPatch({ showGazeCursor: 1 }));
 });
 
 test('first-order prediction ranks available successors and ignores deleted phrases', () => {

@@ -34,6 +34,8 @@ function eyeFeatures(landmarks: Landmark[], eye: typeof RIGHT_EYE, verticalScale
     x: (dx * (iris.x - left.x) + dy * (iris.y - left.y) * verticalScale) / widthSquared,
     y: 0.5 + 3 * perpendicularOffset(iris),
     openness: Math.abs(perpendicularOffset(lower) - perpendicularOffset(upper)),
+    // A partly occluded iris is less reliable, but either eye can still contribute.
+    quality: Math.max(0.05, Math.min(1, Math.abs(perpendicularOffset(lower) - perpendicularOffset(upper)) / 0.16)),
   };
 }
 
@@ -55,8 +57,9 @@ export function extractGazeSample(landmarks: Landmark[], timestampMs: number, br
   const nose = landmarks[1];
   const cheekMidX = (landmarks[234].x + landmarks[454].x) / 2;
   const foreheadToChinY = (landmarks[10].y + landmarks[152].y) / 2;
-  const x = (right.x + left.x) / 2;
-  const y = (right.y + left.y) / 2;
+  const weight = right.quality + left.quality;
+  const x = (right.x * right.quality + left.x * left.quality) / weight;
+  const y = (right.y * right.quality + left.y * left.quality) / weight;
   const openness = Math.min(right.openness, left.openness);
   const blink = openness < 0.07;
   const eyeAgreement = Math.max(0, 1 - Math.abs(right.x - left.x) * 1.5 - Math.abs(right.y - left.y) * 0.7);

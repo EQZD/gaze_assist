@@ -26,6 +26,7 @@ const gazeCheck = process.argv.includes('--gaze-check');
 const aacCheck = process.argv.includes('--aac-check');
 const universityCheck = process.argv.includes('--university-check');
 const universityOnly = process.argv.includes('--university-only');
+const stabilizationCheck = process.argv.includes('--stability-check');
 const trackingOnly = gazeCheck || universityOnly || process.argv.includes('--tracking-only');
 const runPath = path.join(outputRoot, `run-${new Date().toISOString().replace(/[:.]/g, '-')}`);
 const userData = path.join(runPath, 'userData');
@@ -237,7 +238,7 @@ async function checkUniversity(client) {
   await click(client, 'nav-tools', true);
   await click(client, 'tool-keyboard', true);
   await click(client, 'keyboard-group-0', true);
-  assert.equal(await client.evaluate('document.querySelectorAll(".keyboard-grid--low button").length'), 7);
+  assert.equal(await client.evaluate('document.querySelectorAll(".keyboard-grid--low button").length'), 4);
   await layout('keyboard-large-dark-compact');
   await click(client, 'keyboard-back', true);
   await click(client, 'keyboard-back', true);
@@ -327,6 +328,8 @@ async function checkUniversity(client) {
   for (const run of analytics) {
     assert.ok(run.readings.some(({ valid, fps }) => valid && fps > 0));
     assert.ok(run.attempts.every(({ missed, elapsedMs }) => !missed && elapsedMs >= run.configuration.dwellMs - 80));
+    assert.ok(run.attempts.some(({ measurements }) => measurements?.jitterPx != null &&
+      measurements.meanErrorPx != null && measurements.fixationMs != null), 'measured unsnapped fixation statistics');
   }
   await layout('analytics-comparison');
   await client.call('Page.reload');
@@ -342,6 +345,7 @@ function instrumentFixations() {
     target: 'calibration', condition: 'normal', missFirstCheck: true, points: [], clicks: [],
   };
   let lastTarget = { x: 0.5, y: 0.5 };
+  let jitterSign = 1;
   document.addEventListener('click', (event) => {
     const id = event.target.closest('button[data-gaze-id]')?.dataset.gazeId;
     if (id) input.clicks.push(id);
@@ -372,7 +376,9 @@ function instrumentFixations() {
         }
         const face = data.frame.landmarks[0];
         const validating = document.querySelector('.calibration-info h1')?.textContent === 'Проверка точности';
-        const aimX = lastTarget.x + (validating && input.missFirstCheck && lastTarget.x < 0.5 ? 0.18 : 0);
+        if (input.condition === 'jitter') jitterSign *= -1;
+        const jitter = input.condition === 'jitter' ? 0.075 + jitterSign * 0.036 : 0;
+        const aimX = lastTarget.x + jitter + (validating && input.missFirstCheck && lastTarget.x < 0.5 ? 0.18 : 0);
         const aspect = data.frame.imageAspectRatio;
         for (const [outer, inner, upper, lower, iris] of [
           [33, 133, 159, 145, 468], [263, 362, 386, 374, 473],
@@ -429,14 +435,16 @@ async function checkGazeIntegration(client) {
   await client.evaluate('window.testFixation.missFirstCheck = false');
   await waitFor(() => client.evaluate('document.querySelector("[data-gaze-id=mode-high]")?.getClientRects().length'),
     'calibration presents a gaze mode recommendation', 45_000);
-  assert.match(await client.evaluate('document.querySelector("[data-gaze-id=mode-high]").innerText'), /Рекомендуется/u);
+  const currentMode = await client.evaluate('window.gaze.getSettings().then((settings) => settings.gazeMode)');
+  assert.match(await client.evaluate(`document.querySelector("[data-gaze-id=mode-${currentMode}]").innerText`), /Рекомендуется/u);
   await click(client, 'mode-high');
+  await finishTutorial(client);
   await client.evaluate('window.testFixation.clicks = []');
   await waitFor(() => client.evaluate('document.querySelector("[data-gaze-id=home-phrase-0]")?.getClientRects().length'),
     'calibration completed and communication board opened', 45_000);
   const fitted = await client.evaluate('window.gaze.getSettings().then((settings) => settings.calibration)');
   assert.ok(fitted, 'calibration was not saved via IPC');
-  assert.equal(fitted.version, 2);
+  assert.equal(fitted.version, 3);
   assert.ok(fitted.validationError <= 0.085, `holdout error: ${fitted.validationError}`);
   assert.equal((await client.evaluate('window.testFixation.points')).length, 7, 'expected five measurements and two holdouts');
   const localVoices = aacCheck ? await probeLocalSpeech(client) : 0;
@@ -446,12 +454,24 @@ async function checkGazeIntegration(client) {
   await client.evaluate('window.testFixation.target = "home-phrase-0"');
   const dwell = 'Number(document.querySelector("[data-gaze-id=home-phrase-0]")?.style.getPropertyValue("--dwell"))';
   await waitFor(() => client.evaluate(`${dwell} >= 0.3`), 'visible dwell progress');
+  assert.ok(await client.evaluate('Boolean(document.querySelector(".gaze-cursor"))'), 'the cursor remains visible during dwell');
   await client.screenshot('dwell');
   await client.evaluate('window.testFixation.condition = "blink"');
-  await waitFor(() => client.evaluate(`${dwell} === 0 && !document.querySelector(".gaze-cursor")`), 'blink clears dwell progress');
+  await waitFor(() => client.evaluate('document.querySelector(".station-status")?.textContent.trim() === "Моргание"'), 'blink detected');
+  const frozen = await client.evaluate(`${dwell}`);
+  assert.ok(frozen >= 0.3 && frozen < 1);
+  assert.ok(await client.evaluate('Boolean(document.querySelector(".gaze-cursor"))'), 'cursor remains visible during a blink');
+  await delay(90);
+  assert.equal(await client.evaluate(dwell), frozen, 'blink does not advance or erase progress');
   assert.deepEqual(await client.evaluate('window.testFixation.clicks'), []);
-  await client.evaluate('window.testFixation.condition = "normal"');
-  await waitFor(() => client.evaluate('window.testFixation.clicks.includes("home-phrase-0")'), 'gaze activates the phrase button');
+  await client.evaluate('window.testFixation.condition = "jitter"');
+  await waitFor(() => client.evaluate(`${dwell} >= 0.55`), 'noisy gaze still progresses within the same button');
+  assert.ok(await client.evaluate(`(() => {
+    const r = document.querySelector('[data-gaze-id=home-phrase-0]').getBoundingClientRect();
+    const cursor = document.querySelector('.gaze-cursor').getBoundingClientRect();
+    return Math.abs(r.left + r.width / 2 - cursor.left - cursor.width / 2) > 12;
+  })()`), 'cursor shows the gaze position away from the button center');
+  await waitFor(() => client.evaluate('window.testFixation.clicks.includes("home-phrase-0")'), 'noisy gaze activates the phrase button');
   assert.equal(await client.evaluate('document.querySelector(".aac-last strong").textContent'), 'Да');
   if (localVoices) {
     assert.equal(await waitFor(() => client.evaluate('window.aacPlatformSpeech'), 'gaze triggers local platform speech'), 'end');
@@ -460,6 +480,7 @@ async function checkGazeIntegration(client) {
   await delay(1800);
   assert.deepEqual(await client.evaluate('window.testFixation.clicks'), ['home-phrase-0'], 'held gaze repeated the activation');
 
+  await client.evaluate('window.testFixation.condition = "normal"');
   await client.evaluate('window.testFixation.target = "home-phrase-1"');
   await waitFor(() => client.evaluate('window.testFixation.clicks.includes("home-phrase-1")'), 'gaze selects a different button');
   assert.equal(await client.evaluate('document.querySelector(".aac-last strong").textContent'), 'Нет');
@@ -490,6 +511,84 @@ async function prepareUniversityTracking(client) {
   await click(client, 'mode-high', true);
   await finishTutorial(client);
   await waitFor(() => client.evaluate(visibleButton('home-help')), 'board ready for feature checks');
+}
+
+async function checkGazeLayout(client) {
+  const setMode = async (profile) => {
+    await click(client, 'nav-settings');
+    await click(client, 'settings-tab-access');
+    await click(client, 'change-mode');
+    await click(client, `mode-${profile}`);
+    await waitFor(() => client.evaluate(`window.gaze.getSettings().then((settings) => settings.gazeMode === '${profile}')`), `${profile} layout saved`);
+  };
+  const layouts = { low: [2, 2], medium: [3, 2], high: [3, 3] };
+  const footprints = [[1366, 768, 1], [1920, 1080, 1], [1536, 864, 1.25], [1280, 720, 1.5]];
+  for (const [width, height, scale] of footprints) {
+    await client.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false });
+    for (const [profile, [columns, rows]] of Object.entries(layouts)) {
+      await setMode(profile);
+      const layout = await client.evaluate(`(() => {
+        const homeButtons = Array.from(document.querySelectorAll('.aac-grid--home button'));
+        const buttons = Array.from(document.querySelectorAll('.aac-shell--home button[data-gaze-id]:enabled'))
+          .filter(b => b.dataset.gazeId !== 'toast-close' && b.getClientRects().length);
+        const targets = buttons.map(button => ({ button, rect: button.getBoundingClientRect() }));
+        const overlap = targets.some(({ rect: a }, index) => targets.slice(index+1).some(({ rect: b }) =>
+          Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1));
+        const inaccessible = targets.filter(({button, rect}) =>
+          rect.left < 0 || rect.top < 0 || rect.right > innerWidth + 1 || rect.bottom > innerHeight + 1 ||
+          !button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+        ).map(({button}) => button.dataset.gazeId);
+        const homeRects = homeButtons.map(b => b.getBoundingClientRect());
+        return { width: innerWidth, height: innerHeight, scale: devicePixelRatio,
+          columns: new Set(homeRects.map(r => Math.round(r.left))).size,
+          rows: new Set(homeRects.map(r => Math.round(r.top))).size,
+          coverage: targets.reduce((total, {rect}) => total + rect.width * rect.height, 0) / (innerWidth * innerHeight),
+          minHomeHeight: Math.min(...homeRects.map(r => r.height)), overlap, inaccessible,
+          scroll: document.documentElement.scrollHeight > innerHeight + 1 };
+      })()`);
+      process.stdout.write(`Gaze layout ${profile}: ${JSON.stringify(layout)}\n`);
+      assert.deepEqual([layout.width, layout.height], [width, height]);
+      assert.ok(Math.abs(layout.scale - scale) < 0.001);
+      assert.deepEqual([layout.columns, layout.rows], [columns, rows]);
+      assert.equal(layout.overlap, false);
+      assert.deepEqual(layout.inaccessible, []);
+      assert.equal(layout.scroll, false);
+      assert.ok(layout.coverage >= 0.8, `only ${(layout.coverage * 100).toFixed(1)}% of the screen is clickable`);
+      if (profile === 'low') {
+        assert.ok(layout.minHomeHeight >= height * 0.33);
+        await client.screenshot(`large-board-${width}x${height}-${scale}`);
+        await click(client, 'nav-tools');
+        await click(client, 'tool-keyboard');
+        const gridRects = 'Array.from(document.querySelectorAll(".keyboard-grid--low button"), b => b.getBoundingClientRect().toJSON())';
+        const groups = await client.evaluate(gridRects);
+        await click(client, 'keyboard-group-0');
+        const keys = await client.evaluate(gridRects);
+        for (const rectangles of [groups, keys]) {
+          assert.equal(rectangles.length, 4);
+          assert.ok(rectangles.every(rect => rect.height >= height * 0.16 && rect.width >= width * 0.4 && rect.bottom <= height));
+        }
+        await client.screenshot(`large-keys-${width}x${height}-${scale}`);
+        await click(client, 'keyboard-back');
+        await click(client, 'keyboard-back');
+        await click(client, 'tool-home');
+      }
+    }
+  }
+  await client.call('Emulation.clearDeviceMetricsOverride');
+  await setMode('low');
+  await click(client, 'nav-settings');
+  await click(client, 'settings-tab-tracking');
+  for (const preset of ['fast', 'balanced', 'stable']) {
+    await click(client, `preset-${preset}`);
+    await waitFor(() => client.evaluate(`window.gaze.getSettings().then(s => s.trackingPreset === '${preset}')`), `${preset} filter saved`);
+  }
+  for (const show of [false, true]) {
+    await click(client, 'cursor-toggle');
+    await waitFor(() => client.evaluate(`window.gaze.getSettings().then(s => s.showGazeCursor === ${show})`), 'cursor preference saved');
+  }
+  await click(client, 'nav-home');
+  process.stdout.write('PASS: four viewport and scaling configurations, at least 80% clickable area, two-step keyboard, presets and cursor preference\n');
 }
 
 async function inspectLayout(client, aacOnly = false) {
@@ -656,13 +755,14 @@ async function main() {
       process.stdout.write(`Face fixture: ${JSON.stringify(observed)}\n`);
     }
     await client.screenshot('diagnostics');
-    if (aacCheck) {
+    if (aacCheck || stabilizationCheck) {
       await click(client, 'station-board', true);
       await finishTutorial(client);
       await waitFor(() => client.evaluate('Boolean(document.querySelector("[data-gaze-id=home-phrase-0]")?.getClientRects().length)'), 'AAC board');
       await client.screenshot('aac-home');
-      await checkAac(client, { click, waitFor, inspectLayout, userData });
-      if (!gazeCheck) {
+      if (stabilizationCheck) await checkGazeLayout(client);
+      if (aacCheck) await checkAac(client, { click, waitFor, inspectLayout, userData });
+      if (!trackingOnly) {
         assert.deepEqual(client.errors, [], `renderer errors: ${client.errors.join(' | ')}`);
         process.stdout.write(`Screenshots: ${snapshots}\n`);
         return;

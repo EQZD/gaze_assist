@@ -5,7 +5,7 @@
 .keyboard-heading .keyboard-key { margin-left: auto; max-width: 150px; }
 .gaze-keyboard textarea { box-sizing: border-box; width: 100%; height: clamp(62px, 15vh, 100px); min-height: 62px; flex: none; padding: 8px 12px; resize: none; border: 2px solid #9ebcb6; border-radius: 12px; background: #fff; color: #173e40; font: 600 clamp(17px, 2.7vh, 26px) "Segoe UI", sans-serif; }
 .keyboard-predictions, .keyboard-toolbar, .keyboard-actions { display: flex; gap: 6px; min-height: 43px; flex: none; }
-.keyboard-predictions .keyboard-key { flex: 1; min-width: 0; }
+.keyboard-predictions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .keyboard-toolbar .keyboard-key { flex: 1; }
 .keyboard-grid { min-height: 0; flex: 1; display: grid; gap: 7px; }
 .keyboard-grid--groups { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
@@ -29,4 +29,24 @@
   .keyboard-heading h1 { font-size: 18px; }
   .keyboard-predictions, .keyboard-toolbar, .keyboard-actions { min-height: 38px; }
   .keyboard-key { border-radius: 9px; }
+}
+
+/* The grouped keyboard uses four large group targets, then large character targets. */
+.gaze-keyboard { gap: 5px; }
+.keyboard-heading { min-height: 46px; }
+.keyboard-heading .keyboard-key { min-width: 160px; max-width: 220px; align-self: stretch; }
+.gaze-keyboard textarea { height: clamp(56px, 10vh, 78px); min-height: 56px; }
+.keyboard-predictions, .keyboard-toolbar { min-height: clamp(42px, 6.5vh, 58px); }
+.keyboard-actions { min-height: clamp(50px, 8vh, 70px); }
+.keyboard-grid--groups.keyboard-grid--low { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.keyboard-grid--characters.keyboard-grid--low { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.keyboard-grid--low .keyboard-key { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+.keyboard-grid--groups.keyboard-grid--low .keyboard-key { font-size: clamp(22px, 3vw, 36px); }
+.keyboard-grid--characters.keyboard-grid--low .keyboard-key { font-size: clamp(28px, 4vw, 52px); }
+.keyboard-actions .keyboard-key { font-size: clamp(14px, 1.4vw, 20px); }
+@media (max-height: 600px) {
+  .keyboard-heading { min-height: 38px; }
+  .gaze-keyboard textarea { height: 54px; min-height: 54px; }
+  .keyboard-predictions, .keyboard-toolbar { min-height: 38px; }
+  .keyboard-actions { min-height: 46px; }
 }

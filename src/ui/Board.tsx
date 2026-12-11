@@ -13,7 +13,7 @@ import AnalyticsScreen from './analytics/AnalyticsScreen';
 import Profiles from './Profiles';
 import './tools.css';
 
-type Screen = 'home' | 'categories' | 'phrases' | 'help' | 'exit' | 'settings' | 'mode' |
+type Screen = 'home' | 'categories' | 'phrases' | 'suggestions' | 'help' | 'exit' | 'settings' | 'mode' |
   'tools' | 'keyboard' | 'medical' | 'analytics' | 'profiles' | 'tutorial' | 'calibration';
 type SettingsPage = 'access' | 'tracking' | 'speech' | 'telegram' | 'phrases' | 'language';
 const CUSTOM_PHRASES_PER_PAGE = 4;
@@ -91,6 +91,7 @@ export default function Board({
   const [page, setPage] = useState(0);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('access');
   const [lastPhraseId, setLastPhraseId] = useState('');
+  const [shownSuggestions, setShownSuggestions] = useState<Phrase[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
   const [lastPhrase, setLastPhrase] = useState('');
   const [speechError, setSpeechError] = useState('');
@@ -384,7 +385,7 @@ export default function Board({
 
   const navigateHome = () => { setScreen('home'); setPage(0); };
   const navigateBack = () => {
-    if (screen === 'phrases') { setScreen('categories'); setPage(0); }
+    if (screen === 'phrases' || screen === 'suggestions') { setScreen('categories'); setPage(0); }
     else navigateHome();
   };
   const backToTools = () => setScreen('tools');
@@ -427,7 +428,7 @@ export default function Board({
       </main>
     )}
     <div hidden={gazePaused}>
-    <main className="aac-shell">
+    <main className={`aac-shell aac-shell--${shownScreen}`}>
       <header className="aac-header">
         <div className="aac-brand">
           <span className="aac-brand__mark" aria-hidden="true">◉</span>
@@ -435,12 +436,14 @@ export default function Board({
         </div>
         <div className="aac-header__status" role="status">
           <span className={`aac-status-dot ${trackingReady ? 'aac-status-dot--ready' : ''}`} />
-          <span>{trackingReady ? `${t('Взгляд активен')}${frameReading?.stability != null ? ` · ${Math.round(frameReading.stability * 100)}%` : ''}` : cameraLabel}</span>
+          <span>{trackingReady ? t('Смотрите на кнопку до заполнения полосы') : cameraLabel}</span>
         </div>
-        <div className="aac-header__telegram">
+        {!settings.showGazeCursor && <button type="button" className="aac-header__status" data-gaze-id="show-hidden-cursor"
+          onClick={() => void savePatch({ showGazeCursor: true })}>{t('Показать указатель')}</button>}
+        {shownScreen === 'help' && <div className="aac-header__telegram">
           <span className={`aac-status-dot ${settings.telegram.configured ? 'aac-status-dot--ready' : ''}`} />
           Telegram {t(settings.telegram.configured ? 'настроен' : 'не настроен')}
-        </div>
+        </div>}
       </header>
 
       <div className="aac-content">
@@ -459,6 +462,7 @@ export default function Board({
         {shownScreen === 'medical' && <MedicalBoard language={language} onSpeak={speakMessage} onBack={backToTools} />}
         {shownScreen === 'analytics' && <AnalyticsScreen language={language} onBack={backToTools} trackingReady={testTrackingReady}
           frameReading={frameReading} configuration={{ dwellMs, sensitivity: settings.sensitivity,
+            trackingPreset: settings.trackingPreset, calibrationVersion: settings.calibration?.version ?? null,
             calibrationError: settings.calibration?.validationError ?? null, calibrationTimestamp: settings.calibration?.createdAt ?? null,
             deviceId: settings.calibration?.cameraId ?? null }}
           onSetAlgorithm={onSetTestAlgorithm} runs={settings.analytics} onSave={saveAnalytics} onExport={exportAnalytics} />}
@@ -494,10 +498,7 @@ export default function Board({
           {!suggestedMode && <Tile id="mode-back" label={t('Назад')} onClick={() => setScreen('settings')} />}
         </>}
         {shownScreen === 'home' && <>
-          <div className="aac-page-heading">
-            <div><span className="aac-overline">{t('Панель общения')}</span><h1 ref={screenTitle} tabIndex={-1}>{t('Выберите фразу')}</h1></div>
-            <span className="aac-heading-aside">{t('Удерживайте взгляд на кнопке')}</span>
-          </div>
+          <h1 className="aac-visually-hidden" ref={screenTitle} tabIndex={-1}>{t('Выберите фразу')}</h1>
           <div className={`aac-grid aac-grid--home aac-grid--${settings.gazeMode}`}>
             {mainPhrases.slice(0, mode.buttons - 1).map((phrase, index) => (
               <Tile key={phrase.text} id={`home-phrase-${index}`} label={t(phrase.text)} icon={phrase.icon}
@@ -520,6 +521,21 @@ export default function Board({
                 detail={t(item.description)} icon={item.icon} tone={index === 6 ? 'coral' : 'default'}
                 onClick={() => { setCategory(item.name); setPage(0); setScreen('phrases'); }} />
             ))}
+            <Tile id="category-suggestions" label={t('Подсказки')} detail={t('Фразы после последнего выбора')} icon="✦"
+              onClick={() => { setShownSuggestions(suggestions); setScreen('suggestions'); }} />
+          </div>
+        </>}
+
+        {shownScreen === 'suggestions' && <>
+          <div className="aac-page-heading"><h1 ref={screenTitle} tabIndex={-1}>{t('Подсказки')}</h1></div>
+          <div className="aac-grid aac-grid--suggestions">
+            {[0, 1, 2].map((index) => {
+              const phrase = shownSuggestions[index];
+              return <Tile key={index} id={`suggest-${index}`}
+                label={phrase ? (phraseId(phrase).startsWith('custom:') ? phrase.text : t(phrase.text)) : t('Нет подсказки')}
+                icon={phrase?.icon} disabled={!phrase} onClick={phrase ? () => activatePhrase(phrase) : undefined} />;
+            })}
+            <Tile id="suggest-refresh" label={t('Обновить подсказки')} icon="↻" onClick={() => setShownSuggestions(suggestions)} />
           </div>
         </>}
 
@@ -541,16 +557,6 @@ export default function Board({
               onClick={() => setPage(currentPage + 1)} disabled={currentPage >= pages - 1} />
           </div>}
         </>}
-        {(shownScreen === 'home' || shownScreen === 'phrases') && suggestions.length > 0 && (
-          <section className="aac-suggestions" aria-label={t('Подсказки к последней фразе')}>
-            <span>{t('Подсказки')}</span>
-            {suggestions.map((phrase, index) => (
-              <Tile key={phrase.text} id={`suggest-${index}`} label={phraseId(phrase).startsWith("custom:") ? phrase.text : t(phrase.text)}
-                className="aac-suggestion" onClick={() => activatePhrase(phrase)} />
-            ))}
-          </section>
-        )}
-
         {shownScreen === 'help' && <div className="aac-help-screen">
           <div className="aac-help-screen__symbol" aria-hidden="true">🔔</div>
           <span className="aac-overline">{t('Вызов помощи')}</span>
@@ -618,7 +624,26 @@ export default function Board({
                 </div>
               </div>
             </div>}
-            {settingsPage === 'tracking' && <div className="aac-settings-grid">
+            {settingsPage === 'tracking' && <div className="aac-settings-grid aac-settings-grid--tracking">
+              <div className="aac-setting">
+                <span className="aac-setting__label">{t('Стабилизация взгляда')}</span>
+                <strong>{t(settings.trackingPreset === 'stable' ? 'Стабильно' : settings.trackingPreset === 'fast' ? 'Быстро' : 'Сбалансировано')}</strong>
+                <span className="aac-setting__hint">{t('Стабильно — меньше дрожания; быстро — быстрее отклик.')}</span>
+                <div className="aac-setting__actions">
+                  <Tile id="preset-stable" label={t('Стабильно')} onClick={() => void savePatch({ trackingPreset: 'stable', trackingAlgorithm: 'adaptive' })} />
+                  <Tile id="preset-balanced" label={t('Сбалансировано')} onClick={() => void savePatch({ trackingPreset: 'balanced', trackingAlgorithm: 'adaptive' })} />
+                  <Tile id="preset-fast" label={t('Быстро')} onClick={() => void savePatch({ trackingPreset: 'fast', trackingAlgorithm: 'adaptive' })} />
+                </div>
+              </div>
+              <div className="aac-setting">
+                <span className="aac-setting__label">{t('Указатель взгляда')}</span>
+                <strong>{t(settings.showGazeCursor ? 'Показан' : 'Скрыт')}</strong>
+                <span className="aac-setting__hint">{t('Показывает положение взгляда на экране.')}</span>
+                <div className="aac-setting__actions">
+                  <Tile id="cursor-toggle" label={t(settings.showGazeCursor ? 'Скрыть указатель' : 'Показать указатель')}
+                    onClick={() => void savePatch({ showGazeCursor: !settings.showGazeCursor })} />
+                </div>
+              </div>
               <div className="aac-setting">
                 <span className="aac-setting__label">{t('Алгоритм взгляда')}</span>
                 <strong>{t(settings.trackingAlgorithm === 'adaptive' ? 'Адаптивный' : 'Стандартный')}</strong>
@@ -767,7 +792,8 @@ export default function Board({
           <span className="aac-last__caption">{t('Последняя фраза')}</span>
           <strong>{lastPhrase ? (lastPhraseId.startsWith('custom:') ? lastPhrase : t(lastPhrase)) : t('Выберите фразу на экране')}</strong>
         </div>
-        {lastPhrase && <Tile id="repeat-last" label={t('Повторить')} icon="↻" onClick={() => speak(lastPhrase, false, lastPhraseId.startsWith('custom:'))} />}
+        <Tile id="repeat-last" label={t('Повторить')} icon="↻" disabled={!lastPhrase}
+          onClick={() => speak(lastPhrase, false, lastPhraseId.startsWith('custom:'))} />
       </div>}
       {standalone && shownScreen !== 'tutorial' && <nav className="aac-nav aac-tool-nav" aria-label={t('Основные действия')}>
         {shownScreen === 'calibration' ? <Tile id="tool-back" label={t('Назад')} onClick={() => setScreen('settings')} /> :

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { AppSettings, CalibrationPattern, ProfileList, ProfileUpdate, SettingsPatch, TrackingAlgorithm } from '../electron/contracts';
-import type { AnalyticsReading } from '../electron/analyticsData';
+import type { AnalyticsFrame } from '../electron/analyticsData';
 import { DEFAULT_SETTINGS } from '../electron/validation';
 import { gazeModes, recommendGazeMode, type GazeMode } from '../electron/gazeModes';
 import {
   CALIBRATION_VERSION, CalibrationSession, calibrationNeedsRepeat, calibrationPoseChanged, extractGazeSample, predictGaze,
   type CalibrationState, type ScreenPoint,
 } from './gaze';
+import { GAZE_CALIBRATION_CONFIDENCE, GAZE_MIN_CONFIDENCE } from './gaze/types';
 import { DiagnosticOverlay } from './tracking/DiagnosticOverlay';
 import { useFaceTracking } from './tracking/useFaceTracking';
 import { useGazeControl } from './useGazeControl';
@@ -82,17 +83,20 @@ export default function App() {
     frame?.faceCount === 1 && frame.brightness >= 0.10
     ? extractGazeSample(frame.landmarks[0], frame.timestamp, frame.brightness, frame.imageAspectRatio) : null,
   [frame, staleFrame, cameraStatus, trackingStatus]);
-  const poseChanged = !!(profile && sample && calibrationPoseChanged(profile, sample));
+  const poseChanged = !!(profile && sample && !sample.blink && sample.confidence >= GAZE_MIN_CONFIDENCE && calibrationPoseChanged(profile, sample));
   const measuring = screen === 'calibration' && calibration?.phase !== 'failed';
   const usableProfile = (!differentSetup && !poseChanged && !measuring) ? profile : null;
-  const dwellMs = settings?.dwellOverrideMs ?? gazeModes[settings?.gazeMode ?? 'medium'].dwellMs;
-  const { point, stability, observedAt, disarmSelection } = useGazeControl(sample, usableProfile, dwellMs, paused && screen === 'board', {
-    algorithm: testAlgorithm ?? settings?.trackingAlgorithm ?? 'standard', sensitivity: settings?.sensitivity ?? 1,
-  });
-  const goodFrame = !!sample && !sample.blink && sample.confidence >= 0.58;
-  const frameReading: AnalyticsReading | null = !frame || staleFrame ? null :
+  const dwellMs = settings?.dwellOverrideMs ?? gazeModes[settings?.gazeMode ?? 'low'].dwellMs;
+  const { point, cursorPoint, stability, observedAt, disarmSelection } = useGazeControl(sample, usableProfile, dwellMs, paused && screen === 'board', {
+    algorithm: testAlgorithm ?? settings?.trackingAlgorithm ?? 'adaptive', sensitivity: settings?.sensitivity ?? 1,
+    preset: settings?.trackingPreset ?? 'stable',
+  }, cameraStatus === 'active' && (frame?.faceCount ?? 0) < 2);
+  const goodFrame = !!sample && !sample.blink && sample.confidence >= GAZE_CALIBRATION_CONFIDENCE;
+  const validPoint = point?.timestampMs === frame?.timestamp && point && point.confidence >= GAZE_MIN_CONFIDENCE ? point : null;
+  const frameReading: AnalyticsFrame | null = !frame || staleFrame ? null :
     observedAt === frame.timestamp || !sample ? { timestampMs: frame.timestamp, fps: frame.fps,
-      valid: point?.timestampMs === frame.timestamp && point.confidence >= 0.48, stability: point?.timestampMs === frame.timestamp ? stability : null } : null;
+      valid: !!validPoint, stability: validPoint ? stability : null,
+      ...(validPoint ? { position: { x: validPoint.x, y: validPoint.y } } : {}) } : null;
 
   let status = 'Камера выключена';
   if (cameraStatus === 'requesting') status = 'Подключение камеры';
@@ -112,28 +116,20 @@ export default function App() {
     else status = 'Лицо и глаза видны';
   }
   const beginCalibration = useCallback((pattern: CalibrationPattern = 'five') => {
-    if (cameraStatus !== 'active') { setScreen('camera'); return; }
+    if (cameraStatus !== 'active' || trackingStatus !== 'ready') { setScreen('camera'); return; }
     setAutoCalibration(false);
     setCalibrationPattern(pattern);
     session.current = new CalibrationSession(cameraKey, viewport.width, viewport.height, { pattern, previous: profile ?? undefined });
     setCalibration(session.current.getState());
     setSaveError('');
     setScreen('calibration');
-  }, [cameraKey, cameraStatus, viewport, profile]);
+  }, [cameraKey, cameraStatus, trackingStatus, viewport, profile]);
 
   useEffect(() => {
     if (screen !== 'camera' || !autoCalibration || !goodFrame) return;
     const timer = window.setTimeout(() => beginCalibration(), 2500);
     return () => clearTimeout(timer);
   }, [screen, autoCalibration, goodFrame, beginCalibration]);
-
-  // A changed window or camera leaves the tools usable by mouse and keyboard.
-  // A sustained change in pose can still offer automatic recovery in the current setup.
-  useEffect(() => {
-    if (screen !== 'board' || differentSetup || !poseChanged) return;
-    const timer = window.setTimeout(() => { setAutoCalibration(true); setScreen('camera'); }, 2600);
-    return () => clearTimeout(timer);
-  }, [differentSetup, poseChanged, screen]);
 
   useEffect(() => {
     if (screen !== 'board') setTestAlgorithm(null);
@@ -170,7 +166,8 @@ export default function App() {
       const updated = await window.gaze.saveCalibration(profileToSave);
       disarmSelection(lastFixation);
       setSettings(updated);
-      setSuggestedMode(recommendGazeMode(profileToSave.validationError));
+      const suitable = recommendGazeMode(profileToSave.validationError);
+      setSuggestedMode(gazeModes[suitable].buttons < gazeModes[updated.gazeMode].buttons ? suitable : updated.gazeMode);
       setSaveError('');
       setScreen('board');
     } catch {
@@ -181,7 +178,7 @@ export default function App() {
   useEffect(() => {
     const measuring = session.current;
     if (screen !== 'calibration' || !measuring) return;
-    const next = measuring.add(sample, performance.now());
+    const next = measuring.add(document.hasFocus() ? sample : null, performance.now());
     setCalibration(next);
     if (next.phase === 'complete' && next.profile) {
       session.current = null;
@@ -227,18 +224,18 @@ export default function App() {
         suggestedMode={suggestedMode} onModeConfirmed={() => setSuggestedMode(null)}
         onRecalibrate={beginCalibration} onDiagnostics={() => setScreen('diagnostics')} onCameraCheck={() => setScreen('camera')}
         canQuickCalibrate={!!profile && !differentSetup && cameraStatus === 'active'}
-        trackingReady={screen === 'board' && !!usableProfile && goodFrame && !paused} cameraLabel={t(status)}
+        trackingReady={screen === 'board' && !!usableProfile && (!!cursorPoint || goodFrame) && !paused} cameraLabel={t(status)}
         testTrackingReady={screen === 'board' && !!usableProfile && !!frame && !staleFrame && !paused && cameraStatus === 'active' && trackingStatus === 'ready'}
         dwellMs={dwellMs} frameReading={frameReading} onSetTestAlgorithm={setTestAlgorithm}
         cameras={camera.cameras} gazePaused={paused} onPauseChange={setPaused} />
     </div>}
-    <section className={preview ? 'station' : 'station station-offstage'} aria-hidden={!preview} inert={!preview}>
+    <section className={`station${diagnostics ? '' : ' station--check'}${preview ? '' : ' station-offstage'}`} aria-hidden={!preview} inert={!preview}>
       <header className="station-bar"><span className="station-brand"><i aria-hidden="true">◉</i> Gaze Assistant</span><span>{t('Настройка взгляда')}</span></header>
       <main className="station-content">
         <div className="station-copy">
           <p className="station-kicker">{t('Управление взглядом')}</p>
           <h1>{t(diagnostics ? 'Диагностика' : 'Проверка камеры')}</h1>
-          <p className="station-lead">{t(diagnostics ? 'Показатели текущего видеопотока обновляются на этом устройстве.' : 'Расположитесь напротив камеры. Лицо и оба глаза должны быть видны в окне справа.')}</p>
+          <p className="station-lead">{t(diagnostics ? 'Показатели текущего видеопотока обновляются на этом устройстве.' : 'Сядьте прямо, примерно в 50–70 см от экрана. Осветите лицо спереди и расположите камеру на уровне глаз.')}</p>
           <div className={'station-status' + (goodFrame ? ' ok' : '')} role="status"><i />{t(status)}</div>
           {autoCalibration && !diagnostics && <p className="station-note">{t('Когда лицо будет хорошо видно, калибровка начнётся автоматически.')}</p>}
           {(camera.error || differentSetup || poseChanged) && <p className="station-note">{translateFeedback(language, camera.error ?? 'Для точного выбора пройдите калибровку в текущем положении.')}</p>}
@@ -248,18 +245,22 @@ export default function App() {
             <div><dt>{t('Яркость')}</dt><dd>{frame && !staleFrame ? Math.round(frame.brightness * 100) + '%' : '—'}</dd></div>
             <div><dt>{t('Достоверность')}</dt><dd>{sample ? Math.round(sample.confidence * 100) + '%' : '—'}</dd></div>
             <div><dt>{t('Стабильность взгляда')}</dt><dd>{stability === null ? '—' : Math.round(stability * 100) + '%'}</dd></div>
+            <div><dt>{t('Управление взглядом')}</dt><dd>{t(!usableProfile && goodFrame && !poseChanged && !differentSetup
+              ? 'Требуется калибровка' : !goodFrame || poseChanged || differentSetup ? status
+                : !validPoint ? 'Ожидание свежего кадра взгляда' : 'Взгляд активен')}</dd></div>
             <div><dt>{t('Поворот головы X / Y')}</dt><dd>{sample ? sample.headX.toFixed(2) + ' / ' + sample.headY.toFixed(2) : '—'}</dd></div>
             <div><dt>{t('Модель')}</dt><dd>{t(trackingStatus === 'ready' ? 'Готова' : trackingStatus === 'error' ? 'Ошибка' : 'Загрузка')}</dd></div>
           </dl>}
         </div>
-        <div className="station-preview">
+        <div className={`station-preview${diagnostics ? '' : ' station-preview--offstage'}`} aria-hidden={!diagnostics}>
           <video ref={camera.videoRef} autoPlay muted playsInline aria-label={t('Зеркальное изображение с камеры')} />
-          {preview && <DiagnosticOverlay frame={staleFrame ? null : frame} videoRef={camera.videoRef} />}
+          {diagnostics && <DiagnosticOverlay frame={staleFrame ? null : frame} videoRef={camera.videoRef} />}
           {cameraStatus !== 'active' && <div className="camera-placeholder"><span aria-hidden="true">◉</span><strong>{t('Нет изображения')}</strong></div>}
-          {preview && <span className="preview-caption">{t('Предпросмотр камеры')}</span>}
+          {diagnostics && <span className="preview-caption">{t('Предпросмотр камеры')}</span>}
         </div>
         <div className="station-actions">
-          {screenButton('station-calibrate', 'Калибровка', () => beginCalibration(), cameraStatus !== 'active' || trackingStatus !== 'ready', true)}
+          {screenButton('station-calibrate', 'Калибровка · 5 точек', () => beginCalibration(), cameraStatus !== 'active' || trackingStatus !== 'ready', true)}
+          {screenButton('station-calibrate-nine', 'Точная калибровка · 9 точек', () => beginCalibration('nine'), cameraStatus !== 'active' || trackingStatus !== 'ready')}
           {profile && !differentSetup && screenButton('station-calibrate-quick', 'Быстрая калибровка', () => beginCalibration('quick'), cameraStatus !== 'active' || trackingStatus !== 'ready')}
           {screenButton('station-board', 'К общению', openBoard)}
           {screenButton('station-camera-retry', 'Подключить заново', () => void camera.retry(), cameraStatus === 'requesting')}
@@ -274,6 +275,7 @@ export default function App() {
       <div className="calibration-info"><span className="station-kicker">{t('Настройка взгляда')}</span>
         <h1>{t(calibration.phase === 'validating' ? 'Проверка точности' : 'Калибровка')}</h1>
         <p aria-live="polite">{translateFeedback(language, saveError || (!goodFrame && calibration.target ? status : calibration.message))}</p>
+        {calibration.target && <p className="calibration-tip">{t('Смотрите в центр точки. Старайтесь двигать глазами, сохраняя положение головы.')}</p>}
         {calibration.target && <small>{t('Точка {0} из {1}', calibration.targetIndex + 1, calibration.targetCount)}</small>}
         {calibration.phase === 'failed' && <small>{t('Автоповтор через {0} с', retrySeconds)}</small>}
       </div>
@@ -286,6 +288,7 @@ export default function App() {
         {screenButton('cal-cancel', 'К общению', openBoard, saving)}
       </div>
     </main>}
-    {point && <div className="gaze-cursor" aria-hidden="true" style={{left: point.x * 100 + '%', top: point.y * 100 + '%'}} />}
+    {settings?.showGazeCursor && profile && !differentSetup && !measuring && cameraStatus === 'active' && cursorPoint && <div className="gaze-cursor" aria-hidden="true"
+      style={{ left: `clamp(14px, ${cursorPoint.x * 100}%, calc(100% - 14px))`, top: `clamp(14px, ${cursorPoint.y * 100}%, calc(100% - 14px))` }} />}
   </>;
 }

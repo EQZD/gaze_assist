@@ -27,7 +27,9 @@ export default function GazeKeyboard({ language, lowAccuracy, wordHistory, onRem
   const [confirmClear, setConfirmClear] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const t = labels[language];
-  const groups = symbolMode ? Array.from({ length: Math.ceil(SYMBOLS.length / 6) }, (_, index) => SYMBOLS.slice(index * 6, index * 6 + 6)) : letterGroups(language);
+  const symbolGroupSize = lowAccuracy ? 4 : 6;
+  const groups = symbolMode ? Array.from({ length: Math.ceil(SYMBOLS.length / symbolGroupSize) },
+    (_, index) => SYMBOLS.slice(index * symbolGroupSize, (index + 1) * symbolGroupSize)) : letterGroups(language, lowAccuracy ? 4 : 7);
   const characters = groups.flat();
   const pageSize = lowAccuracy ? 4 : 21;
   const pageCount = Math.ceil((lowAccuracy ? groups.length : characters.length) / pageSize);
@@ -65,7 +67,7 @@ export default function GazeKeyboard({ language, lowAccuracy, wordHistory, onRem
       {button('back', `← ${t.back}`, () => selectedGroup === null ? onBack() : setSelectedGroup(null))}
     </div>
     <textarea aria-label={t.hint} placeholder={t.hint} value={message} onChange={(event) => { setMessage(event.target.value); setConfirmClear(false); }} spellCheck lang={language === 'KZ' ? 'kk' : language === 'RU' ? 'ru' : 'en'} />
-    <div className="keyboard-predictions" aria-label={t.hint}>
+    <div className="keyboard-predictions">
       {predictions.map((word, index) => button(`prediction-${index}`, word, () => setMessage((current) => acceptSuggestion(current, word)), { className: 'keyboard-key--prediction' }))}
     </div>
     <div className="keyboard-toolbar">
@@ -83,9 +85,9 @@ export default function GazeKeyboard({ language, lowAccuracy, wordHistory, onRem
       })}
     </div>
     <div className="keyboard-actions">
-      {selectedGroup === null && pageCount > 1 && <>
-        {button('previous', `← ${t.previous}`, () => setPage(page - 1), { disabled: page === 0 })}
-        {button('next', `${t.next} →`, () => setPage(page + 1), { disabled: page >= pageCount - 1 })}
+      {pageCount > 1 && <>
+        {button('previous', `← ${t.previous}`, () => setPage(page - 1), { disabled: selectedGroup !== null || page === 0 })}
+        {button('next', `${t.next} →`, () => setPage(page + 1), { disabled: selectedGroup !== null || page >= pageCount - 1 })}
       </>}
       {button('space', `␣ ${t.space}`, () => type(' '))}
       {button('delete', `⌫ ${t.delete}`, () => { setConfirmClear(false); setMessage((current) => Array.from(current).slice(0, -1).join('')); })}

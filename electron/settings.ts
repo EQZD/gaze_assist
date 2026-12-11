@@ -38,7 +38,7 @@ function readProfiles(value: unknown): ProfileEntry[] {
     if (typeof entry?.id !== 'string' || !/^(default|[0-9a-f-]{36})$/u.test(entry.id) ||
       entries.some(({ id }) => id === entry.id) || !entry.saved || typeof entry.saved !== 'object') continue;
     try {
-      const saved = validateStoredSettings({ ...DEFAULT_SETTINGS, ...entry.saved });
+      const saved = validateStoredSettings({ ...DEFAULT_SETTINGS, ...entry.saved, trackingPreset: entry.saved.trackingPreset });
       entries.push({ id: entry.id, name: validateProfileName(entry.name), saved: profileSettings(saved) });
     } catch {
       // Keep usable profiles if an individual record is damaged.
