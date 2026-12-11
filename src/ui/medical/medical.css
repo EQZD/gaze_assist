@@ -1,0 +1,46 @@
+.medical-board { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: clamp(8px, 1.1vh, 14px); color: #17313c; }
+.medical-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex: none; }
+.medical-heading h1 { margin: 0; color: #163b4a; font-size: clamp(25px, 2.8vw, 42px); line-height: 1.1; }
+.medical-heading p { margin: 3px 0 0; color: #587177; font-size: clamp(13px, 1.25vw, 18px); }
+.medical-main { min-height: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(9px, 1vw, 16px); }
+.medical-card { min-width: 0; min-height: 0; padding: clamp(10px, 1vw, 17px); border: 1px solid #d8e3dd; border-radius: 20px; background: #fffefb; }
+.medical-card h2 { margin: 0 0 10px; color: #244b55; font-size: clamp(17px, 1.5vw, 23px); }
+.medical-body-card { display: flex; flex-direction: column; }
+.medical-body-diagram { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(4, minmax(48px, 1fr)); gap: clamp(5px, .65vw, 10px); isolation: isolate; }
+.medical-body-figure { position: absolute; z-index: -1; inset: 3% 36% 4%; opacity: .42; pointer-events: none; }
+.medical-body-figure__head, .medical-body-figure__torso, .medical-body-figure__arms, .medical-body-figure__legs { position: absolute; display: block; background: #bad8d0; }
+.medical-body-figure__head { width: 24%; height: 17%; left: 38%; top: 0; border-radius: 50%; }
+.medical-body-figure__torso { width: 44%; height: 40%; left: 28%; top: 18%; border-radius: 35% 35% 20% 20%; }
+.medical-body-figure__arms { width: 90%; height: 12%; left: 5%; top: 24%; border-radius: 24px; }
+.medical-body-figure__legs { width: 34%; height: 41%; left: 33%; bottom: 0; border-radius: 12px 12px 35px 35px; }
+.medical-options { min-height: 0; display: grid; grid-template-rows: minmax(0, .65fr) minmax(0, 1fr); gap: clamp(9px, 1vw, 16px); }
+.medical-options .medical-card { display: flex; flex-direction: column; }
+.medical-severity-options { min-height: 0; flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.medical-request-options { min-height: 0; flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.medical-requests-heading { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-bottom: 6px; }
+.medical-requests-heading h2 { margin: 0; }
+.medical-requests-heading .medical-button { min-height: 38px; padding: 3px 7px; }
+.medical-button { --dwell: 0; position: relative; min-width: 0; min-height: 48px; padding: 8px; border: 2px solid #dce5e1; border-radius: 14px; background: #f5faf7; color: #244c54; font-size: clamp(14px, 1.3vw, 20px); font-weight: 800; line-height: 1.14; text-align: center; overflow-wrap: anywhere; transition: background .12s ease, border-color .12s ease, transform .12s ease; }
+.medical-button:hover, .medical-button.gaze-active { border-color: #0f8092; background: #e6f5f1; }
+.medical-button--selected, .medical-button--selected:hover, .medical-button--selected.gaze-active { border-color: #136879; background: #dcefeb; color: #154f5b; }
+.medical-button::after { content: ''; position: absolute; inset: auto 5px 2px; height: 5px; border-radius: 5px; background: #147687; transform: scaleX(var(--dwell)); transform-origin: left; pointer-events: none; }
+.medical-button--back { flex: none; min-width: 110px; background: #e9efec; }
+.medical-location { z-index: 1; }
+.medical-location--head { grid-column: 2; grid-row: 1; }
+.medical-location--left-arm { grid-column: 1; grid-row: 2; }
+.medical-location--chest { grid-column: 2; grid-row: 2; }
+.medical-location--right-arm { grid-column: 3; grid-row: 2; }
+.medical-location--back { grid-column: 1; grid-row: 3; }
+.medical-location--stomach { grid-column: 2; grid-row: 3; }
+.medical-location--left-leg { grid-column: 1; grid-row: 4; }
+.medical-location--right-leg { grid-column: 3; grid-row: 4; }
+.medical-severity--severe { border-color: #eac9be; background: #fff0e9; color: #894337; }
+.medical-review { display: flex; align-items: stretch; gap: 10px; flex: none; min-height: clamp(72px, 12vh, 110px); padding: 9px; border: 1px solid #cbded5; border-radius: 19px; background: #e9f4ed; }
+.medical-review__copy { min-width: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 0 8px; }
+.medical-review__copy span { color: #547269; font-size: clamp(11px, .95vw, 14px); font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.medical-review__copy strong { max-height: 3.6em; overflow: auto; color: #1b4143; font-size: clamp(15px, 1.35vw, 21px); line-height: 1.2; }
+.medical-button--clear { min-width: 88px; background: #fffefa; }
+.medical-button--speak { min-width: clamp(135px, 17vw, 220px); border-color: #135965; background: #146779; color: white; }
+.medical-button--speak:hover, .medical-button--speak.gaze-active { background: #0e5869; color: white; }
+@media (max-width: 760px) { .medical-main { grid-template-columns: 1fr; overflow: auto; } .medical-body-diagram { min-height: 280px; } .medical-options { grid-template-rows: auto auto; } .medical-severity-options { min-height: 62px; } .medical-request-options { min-height: 128px; } .medical-review__copy strong { max-height: 2.4em; } }
+@media (max-height: 650px) { .medical-heading p { display: none; } .medical-card { padding: 8px; } .medical-card h2 { margin-bottom: 5px; font-size: 16px; } .medical-review { min-height: 62px; } .medical-body-diagram { grid-template-rows: repeat(4, minmax(42px, 1fr)); } .medical-button { min-height: 42px; font-size: clamp(12px, 1.15vw, 17px); } }

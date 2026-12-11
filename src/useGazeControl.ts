@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DwellSelector, GazeEstimator, type CalibrationProfile, type GazePoint, type GazeSample, type ScreenPoint } from './gaze';
+import { DwellSelector, GazeEstimator, type CalibrationProfile, type GazePoint, type GazeSample, type ScreenPoint, type TrackingOptions } from './gaze';
 
 function gazeButton(x: number, y: number, previous: HTMLButtonElement | null, paused: boolean) {
   const eligible = (button: HTMLButtonElement | null) => button && !button.disabled &&
@@ -15,11 +15,14 @@ function gazeButton(x: number, y: number, previous: HTMLButtonElement | null, pa
   return null;
 }
 
-export function useGazeControl(sample: GazeSample | null, profile: CalibrationProfile | null, dwellMs: number, paused: boolean) {
+export function useGazeControl(sample: GazeSample | null, profile: CalibrationProfile | null, dwellMs: number, paused: boolean,
+  options: TrackingOptions = { algorithm: 'standard', sensitivity: 1 }) {
   const estimator = useRef(new GazeEstimator());
   const dwell = useRef(new DwellSelector());
   const active = useRef<HTMLButtonElement | null>(null);
   const [point, setPoint] = useState<GazePoint | null>(null);
+  const [stability, setStability] = useState<number | null>(null);
+  const [observedAt, setObservedAt] = useState<number | null>(null);
   const clearProgress = useCallback(() => {
     active.current?.classList.remove('gaze-active');
     active.current?.style.removeProperty('--dwell');
@@ -31,6 +34,7 @@ export function useGazeControl(sample: GazeSample | null, profile: CalibrationPr
     estimator.current.reset();
     clearProgress();
     setPoint(null);
+    setStability(null);
   }, [clearProgress]);
 
   useEffect(() => {
@@ -47,8 +51,11 @@ export function useGazeControl(sample: GazeSample | null, profile: CalibrationPr
 
   useEffect(() => {
     const now = performance.now();
+    estimator.current.setOptions(options);
     const next = document.hasFocus() ? estimator.current.update(sample, profile, now) : null;
     setPoint(next);
+    setStability(next ? estimator.current.getStability() : null);
+    setObservedAt(sample?.timestampMs ?? null);
     const button = next ? gazeButton(
       Math.min(innerWidth - 1, Math.max(0, next.x * innerWidth)),
       Math.min(innerHeight - 1, Math.max(0, next.y * innerHeight)), active.current, paused,
@@ -60,15 +67,19 @@ export function useGazeControl(sample: GazeSample | null, profile: CalibrationPr
       button.classList.add('gaze-active');
       button.style.setProperty('--dwell', String(state.progress));
     }
-    if (state.selectedId && button?.dataset.gazeId === state.selectedId) button.click();
+    if (state.selectedId && button?.dataset.gazeId === state.selectedId) {
+      button.dataset.gazeActivation = 'true';
+      try { button.click(); } finally { delete button.dataset.gazeActivation; }
+    }
     if (!next) return;
     const timeout = window.setTimeout(() => {
       dwell.current.update(null, null, performance.now(), dwellMs);
       estimator.current.reset();
       clearProgress();
       setPoint(null);
+      setStability(null);
     }, Math.max(0, next.timestampMs + 180 - performance.now()));
     return () => window.clearTimeout(timeout);
-  }, [sample, profile, dwellMs, paused, clearProgress]);
-  return { point, disarmSelection };
+  }, [sample, profile, dwellMs, paused, options.algorithm, options.sensitivity, clearProgress]);
+  return { point, stability, observedAt, disarmSelection };
 }

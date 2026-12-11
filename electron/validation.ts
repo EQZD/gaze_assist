@@ -1,15 +1,29 @@
 import { validateCalibrationProfile } from './calibrationSchema';
-import type { AppSettings, TelegramInput } from './contracts';
+import { HISTORY_LIMIT } from './phraseHistory';
+import { validateAnalyticsRun } from './analyticsData';
+import type { AppSettings, SettingsPatch, TelegramInput } from './contracts';
 
 export const DEFAULT_MESSAGE = 'Требуется помощь. Пользователь запросил экстренную помощь через Gaze Assistant.';
+export const WORD_HISTORY_LIMIT = 500;
+export const ANALYTICS_HISTORY_LIMIT = 30;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   cameraId: '',
   dwellMs: 1500,
+  dwellOverrideMs: null,
+  sensitivity: 1,
+  trackingAlgorithm: 'standard',
+  gazeMode: 'medium',
+  language: 'RU',
   speech: { voiceURI: '', rate: 1, volume: 1 },
   fullscreen: true,
   autostart: false,
   customPhrases: [],
+  phraseHistory: [],
+  wordHistory: [],
+  analytics: [],
+  theme: 'light',
+  tutorialSeen: false,
   calibration: null,
   telegram: { configured: false, chatId: '', recipientName: '', message: DEFAULT_MESSAGE },
 };
@@ -37,12 +51,36 @@ function keys(value: Record<string, unknown>, allowed: string[]): void {
   if (Object.keys(value).some((key) => !allowed.includes(key))) throw new Error('Неизвестное поле настроек.');
 }
 
-export function validateSettingsPatch(value: unknown): Partial<Omit<AppSettings, 'calibration' | 'telegram' | 'customPhrases'>> {
+export function validateSettingsPatch(value: unknown): SettingsPatch {
   if (!object(value)) throw new Error('Недопустимые настройки.');
-  keys(value, ['cameraId', 'dwellMs', 'speech', 'fullscreen', 'autostart']);
-  const patch: Partial<Omit<AppSettings, 'calibration' | 'telegram' | 'customPhrases'>> = {};
+  keys(value, ['cameraId', 'dwellMs', 'dwellOverrideMs', 'sensitivity', 'trackingAlgorithm', 'gazeMode',
+    'language', 'speech', 'fullscreen', 'autostart', 'theme', 'tutorialSeen']);
+  const patch: SettingsPatch = {};
   if ('cameraId' in value) patch.cameraId = text(value.cameraId, 256);
   if ('dwellMs' in value) patch.dwellMs = bounded(value.dwellMs, 500, 5000);
+  if ('dwellOverrideMs' in value) patch.dwellOverrideMs = value.dwellOverrideMs === null
+    ? null : bounded(value.dwellOverrideMs, 500, 5000);
+  if ('sensitivity' in value) patch.sensitivity = bounded(value.sensitivity, 0.5, 1.5);
+  if ('trackingAlgorithm' in value) {
+    if (value.trackingAlgorithm !== 'standard' && value.trackingAlgorithm !== 'adaptive') throw new Error('Неверный алгоритм.');
+    patch.trackingAlgorithm = value.trackingAlgorithm;
+  }
+  if ('theme' in value) {
+    if (value.theme !== 'light' && value.theme !== 'dark') throw new Error('Неверная тема.');
+    patch.theme = value.theme;
+  }
+  if ('tutorialSeen' in value) {
+    if (typeof value.tutorialSeen !== 'boolean') throw new Error('Неверный статус обучения.');
+    patch.tutorialSeen = value.tutorialSeen;
+  }
+  if ('language' in value) {
+    if (value.language !== 'RU' && value.language !== 'KZ' && value.language !== 'EN') throw new Error('Неверный язык.');
+    patch.language = value.language;
+  }
+  if ('gazeMode' in value) {
+    if (value.gazeMode !== 'high' && value.gazeMode !== 'medium' && value.gazeMode !== 'low') throw new Error('Неверный режим взгляда.');
+    patch.gazeMode = value.gazeMode;
+  }
   if ('fullscreen' in value) {
     if (typeof value.fullscreen !== 'boolean') throw new Error('Неверное значение полноэкранного режима.');
     patch.fullscreen = value.fullscreen;
@@ -61,6 +99,21 @@ export function validateSettingsPatch(value: unknown): Partial<Omit<AppSettings,
     };
   }
   return patch;
+}
+
+export function validateProfileName(value: unknown): string {
+  return text(value, 36, false);
+}
+
+function isLearnedWord(value: unknown): value is string {
+  return typeof value === 'string' && /^[\p{L}\p{M}]{1,40}(?:[-'’][\p{L}\p{M}]{1,40})?$/u.test(value) && value.length <= 48;
+}
+
+export function validateLearnedWords(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > WORD_HISTORY_LIMIT || !value.every(isLearnedWord)) {
+    throw new Error('Недопустимая история слов.');
+  }
+  return value.map((word) => word.normalize('NFC').toLowerCase());
 }
 
 export function validatePhrases(value: unknown): string[] {
@@ -92,9 +145,16 @@ export function validateStoredSettings(value: unknown): AppSettings {
   const patch = validateSettingsPatch({
     cameraId: value.cameraId,
     dwellMs: value.dwellMs,
+    dwellOverrideMs: value.dwellOverrideMs ?? DEFAULT_SETTINGS.dwellOverrideMs,
+    sensitivity: value.sensitivity ?? DEFAULT_SETTINGS.sensitivity,
+    trackingAlgorithm: value.trackingAlgorithm ?? DEFAULT_SETTINGS.trackingAlgorithm,
+    gazeMode: value.gazeMode ?? DEFAULT_SETTINGS.gazeMode,
+    language: value.language ?? DEFAULT_SETTINGS.language,
     speech: value.speech,
     fullscreen: value.fullscreen,
     autostart: value.autostart,
+    theme: value.theme ?? DEFAULT_SETTINGS.theme,
+    tutorialSeen: value.tutorialSeen ?? DEFAULT_SETTINGS.tutorialSeen,
   });
   const telegram = validateTelegramInput({
     chatId: value.telegram.chatId,
@@ -108,6 +168,13 @@ export function validateStoredSettings(value: unknown): AppSettings {
     ...patch,
     speech: patch.speech ?? DEFAULT_SETTINGS.speech,
     customPhrases: validatePhrases(value.customPhrases),
+    phraseHistory: Array.isArray(value.phraseHistory)
+      ? value.phraseHistory.slice(-HISTORY_LIMIT).filter((id: unknown): id is string =>
+        typeof id === 'string' && /^(preset|custom):.{1,100}$/u.test(id))
+      : [],
+    wordHistory: Array.isArray(value.wordHistory) ? value.wordHistory.slice(-WORD_HISTORY_LIMIT).filter(isLearnedWord) : [],
+    analytics: Array.isArray(value.analytics) ? value.analytics.slice(-ANALYTICS_HISTORY_LIMIT)
+      .flatMap((entry: unknown) => validateAnalyticsRun(entry) ?? []) : [],
     calibration,
     telegram: {
       configured: false,

@@ -1,9 +1,11 @@
-import { app, BrowserWindow, ipcMain, powerSaveBlocker, protocol, session } from 'electron';
-import { readFile } from 'node:fs/promises';
+import { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, protocol, session } from 'electron';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { SettingsStore } from './settings';
 import { TelegramNotifier } from './telegram';
 import { validateSettingsPatch } from './validation';
+import { phrases } from './phraseCatalog';
+import { formatAnalyticsCsv } from './analyticsData';
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
@@ -149,10 +151,27 @@ function registerIpc(store: SettingsStore): void {
     }
   }));
   ipcMain.handle('calibration:save', guard((calibration: unknown) => store.saveCalibration(calibration)));
+  ipcMain.handle('phrases:record', guard((id: unknown) => store.recordPhrase(id)));
+  ipcMain.handle('phrases:clear-history', guard(() => store.clearPhraseHistory()));
+  ipcMain.handle('words:remember', guard((words: unknown) => store.rememberWords(words)));
+  ipcMain.handle('profiles:get', guard(() => store.getProfiles()));
+  ipcMain.handle('profiles:create', guard((name: unknown) => store.createProfile(name)));
+  ipcMain.handle('profiles:switch', guard((id: unknown) => store.switchProfile(id)));
+  ipcMain.handle('profiles:delete', guard((id: unknown) => store.deleteProfile(id)));
+  ipcMain.handle('analytics:save', guard((run: unknown) => store.saveAnalytics(run)));
+  ipcMain.handle('analytics:export', guard(async () => {
+    const { analytics } = store.getSettings();
+    if (!mainWindow || !analytics.length) return false;
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: 'gaze-assistant-analytics.csv', filters: [{ name: 'CSV', extensions: ['csv'] }],
+    });
+    if (canceled || !filePath) return false;
+    await writeFile(filePath, formatAnalyticsCsv(analytics), 'utf8');
+    return true;
+  }));
   ipcMain.handle('phrases:save', guard((phrases: unknown) => store.saveCustomPhrases(phrases)));
   ipcMain.handle('phrases:get', guard(() => [
-    'Да', 'Нет', 'Мне больно', 'Хочу пить', 'Хочу есть', 'Мне неудобно',
-    'Позвать помощь', 'Спасибо', 'Хочу спать', 'Позвать близкого',
+    ...phrases.map((phrase) => phrase.text),
     ...store.getSettings().customPhrases,
   ]));
   ipcMain.handle('telegram:save', guard((input: unknown) => store.saveTelegram(input)));

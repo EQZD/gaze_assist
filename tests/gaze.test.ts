@@ -109,6 +109,45 @@ test('five point calibration validates on independent targets and restores from 
   assert.ok(Math.abs(prediction.y - 0.41) < 0.09);
 });
 
+test('nine point calibration exposes target count and validates the fitted profile', () => {
+  const session = new CalibrationSession('camera-1', 1920, 1080, { pattern: 'nine' });
+  let time = 0;
+  assert.equal(session.getState().targetCount, 9);
+  while (session.getState().target) {
+    const { target } = session.getState();
+    time = acquireTarget(session, target!, time);
+  }
+  assert.equal(session.getState().phase, 'complete', session.getState().message);
+  assert.equal(session.getState().targetCount, 2);
+  assert.ok(session.getState().profile);
+});
+
+test('quick correction requires a matching profile and retains it when holdout fails', () => {
+  const original = new CalibrationSession('camera-1', 1280, 720);
+  let time = 0;
+  while (original.getState().target) time = acquireTarget(original, original.getState().target!, time);
+  const profile = original.getState().profile!;
+  assert.equal(new CalibrationSession('other-camera', 1280, 720, { pattern: 'quick', previous: profile }).getState().phase, 'failed');
+  const quick = new CalibrationSession('camera-1', 1280, 720, { pattern: 'quick', previous: profile });
+  assert.equal(quick.getState().targetCount, 1);
+  time = acquireTarget(quick, quick.getState().target!, time, (target, stamp) => ({ ...sample(target, stamp), x: sample(target, stamp).x + 0.01 }));
+  while (quick.getState().target) {
+    time = acquireTarget(quick, quick.getState().target!, time, (target, stamp) => ({ ...sample(target, stamp), x: sample(target, stamp).x + 0.01 }));
+  }
+  assert.equal(quick.getState().phase, 'complete', quick.getState().message);
+  assert.ok(quick.getState().profile);
+  assert.notEqual(quick.getState().profile!.coefficientsX[4], profile.coefficientsX[4]);
+  assert.equal(profile.validationError, original.getState().profile!.validationError);
+  const failed = new CalibrationSession('camera-1', 1280, 720, { pattern: 'quick', previous: profile });
+  time = acquireTarget(failed, failed.getState().target!, time);
+  while (failed.getState().target) {
+    const target = failed.getState().target!;
+    time = acquireTarget(failed, { x: target.x + 0.2, y: target.y }, time);
+  }
+  assert.equal(failed.getState().phase, 'failed');
+  assert.equal(failed.getState().profile, null);
+});
+
 test('a single inaccurate validation target prevents activation of the communication board', () => {
   const session = new CalibrationSession('camera-1', 1280, 720);
   let time = 0;
@@ -193,6 +232,43 @@ test('estimator rejects stale/blink/large pose shifts and smooths valid motion',
   assert.ok(next.x > first.x && next.x < predictGaze(sample({ x: 0.75, y: 0.5 }, 533), profile).x);
   assert.equal(estimator.update({ ...sample({ x: 0.75, y: 0.5 }, 566), blink: true }, profile, 566), null);
   assert.equal(estimator.update({ ...sample({ x: 0.75, y: 0.5 }, 599), headX: 0.4 }, profile, 599), null);
+});
+
+test('adaptive tracking measures stability, compensates small head shifts, and rejects jumps', () => {
+  const profile: CalibrationProfile = {
+    version: CALIBRATION_VERSION, cameraId: 'camera', screenWidth: 1280, screenHeight: 720, createdAt: 1,
+    coefficientsX: [5, 0, 0, 0, -2], coefficientsY: [0, 6, 0, 0, -2.5],
+    baselineHeadX: 0.03, baselineHeadY: -0.02, validationError: 0.02,
+  };
+  const estimator = new GazeEstimator({ algorithm: 'adaptive', sensitivity: 1 });
+  const first = estimator.update(sample({ x: 0.5, y: 0.5 }, 100), profile, 100)!;
+  assert.ok(first);
+  assert.equal(estimator.getStability(), null);
+  const shifted = estimator.update({ ...sample({ x: 0.5, y: 0.5 }, 133), headX: 0.08 }, profile, 133)!;
+  assert.ok(shifted.x < first.x);
+  assert.ok(estimator.getStability()! > 0 && estimator.getStability()! <= 1);
+  assert.equal(estimator.update(sample({ x: 0.95, y: 0.95 }, 166), profile, 166), null);
+  assert.equal(estimator.getStability(), null);
+  assert.equal(estimator.update({ ...sample({ x: 0.5, y: 0.5 }, 199), blink: true }, profile, 199), null);
+  assert.equal(estimator.update(sample({ x: 0.5, y: 0.5 }, 232), profile, 500), null);
+});
+
+test('adaptive jump clears a pending dwell instead of activating the new target', () => {
+  const profile: CalibrationProfile = {
+    version: CALIBRATION_VERSION, cameraId: 'camera', screenWidth: 1280, screenHeight: 720, createdAt: 1,
+    coefficientsX: [5, 0, 0, 0, -2], coefficientsY: [0, 6, 0, 0, -2.5],
+    baselineHeadX: 0.03, baselineHeadY: -0.02, validationError: 0.02,
+  };
+  const estimator = new GazeEstimator({ algorithm: 'adaptive', sensitivity: 1 });
+  const dwell = new DwellSelector();
+  for (let time = 0; time <= 400; time += 100) {
+    const point = estimator.update(sample({ x: 0.2, y: 0.5 }, time), profile, time);
+    assert.equal(dwell.update(point, 'left', time, 500).selectedId, null);
+  }
+  const jump = estimator.update(sample({ x: 0.8, y: 0.5 }, 500), profile, 500);
+  assert.equal(jump, null);
+  assert.equal(dwell.update(jump, 'right', 500, 500).selectedId, null);
+  assert.equal(dwell.update(estimator.update(sample({ x: 0.8, y: 0.5 }, 600), profile, 600), 'right', 600, 500).progress, 0);
 });
 
 test('dwell selects once, requires gaze departure, resets on loss and disarms after navigation', () => {

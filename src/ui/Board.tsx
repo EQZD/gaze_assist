@@ -1,19 +1,44 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppSettings, NotificationResult } from '../../electron/contracts';
-import { categories, mainPhrases, phrases, suggestedPhrases, type PhraseCategory } from './phrases';
-import { russianVoices, SpeechService } from './speech';
+import type { AppSettings, CalibrationPattern, Language, NotificationResult, ProfileList, ProfileUpdate, SettingsPatch, SpeechSettings, TrackingAlgorithm } from '../../electron/contracts';
+import type { AnalyticsReading, AnalyticsRun } from '../../electron/analyticsData';
+import { validatePhrases } from '../../electron/validation';
+import { predictNext } from '../../electron/phraseHistory';
+import { gazeModes, type GazeMode } from '../../electron/gazeModes';
+import { categories, mainPhrases, phrases, suggestedPhrases, type Phrase, type PhraseCategory } from './phrases';
+import { preferredVoice, localVoices, SpeechService } from './speech';
+import { translate } from './locale';
+import GazeKeyboard from './keyboard/GazeKeyboard';
+import MedicalBoard from './medical/MedicalBoard';
+import AnalyticsScreen from './analytics/AnalyticsScreen';
+import Profiles from './Profiles';
+import './tools.css';
 
-type Screen = 'home' | 'categories' | 'phrases' | 'help' | 'exit' | 'settings' | 'paused';
-type SettingsPage = 'access' | 'speech' | 'telegram' | 'phrases';
+type Screen = 'home' | 'categories' | 'phrases' | 'help' | 'exit' | 'settings' | 'mode' |
+  'tools' | 'keyboard' | 'medical' | 'analytics' | 'profiles' | 'tutorial' | 'calibration';
+type SettingsPage = 'access' | 'tracking' | 'speech' | 'telegram' | 'phrases' | 'language';
+const CUSTOM_PHRASES_PER_PAGE = 4;
+const phraseId = (phrase: Phrase & { custom?: boolean }) => `${phrase.custom ? "custom" : "preset"}:${phrase.text}`;
+const MODE_LABELS = { high: 'Высокая точность', medium: 'Средняя точность', low: 'Низкая точность' };
 
 export type BoardProps = {
   settings: AppSettings;
-  onSaveSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  suggestedMode: GazeMode | null;
+  onModeConfirmed: () => void;
+  onHistoryChange: (history: string[]) => void;
+  onLearningUpdated: (value: Partial<Pick<AppSettings, 'wordHistory' | 'analytics'>>) => void;
+  onSaveSettings: (patch: SettingsPatch) => Promise<void>;
   onSettingsUpdated: (settings: AppSettings) => void;
-  onRecalibrate: () => void;
+  onRecalibrate: (pattern: CalibrationPattern) => void;
   onDiagnostics: () => void;
   onCameraCheck: () => void;
   trackingReady: boolean;
+  testTrackingReady: boolean;
+  canQuickCalibrate: boolean;
+  profileList: ProfileList;
+  onProfileUpdate: (value: ProfileUpdate) => void;
+  dwellMs: number;
+  frameReading: AnalyticsReading | null;
+  onSetTestAlgorithm: (algorithm: TrackingAlgorithm | null) => void;
   cameraLabel: string;
   cameras: { deviceId: string; label: string }[];
   gazePaused: boolean;
@@ -27,14 +52,15 @@ type TileProps = {
   tone?: 'default' | 'coral' | 'teal' | 'sky' | 'gold';
   detail?: string;
   className?: string;
-  onClick: () => void;
+  onClick?: () => void;
+  type?: 'button' | 'submit';
   disabled?: boolean;
 };
 
-function Tile({ id, label, icon, tone = 'default', detail, className = '', onClick, disabled }: TileProps) {
+function Tile({ id, label, icon, tone = 'default', detail, className = '', onClick, type = 'button', disabled }: TileProps) {
   return (
     <button
-      type="button"
+      type={type}
       data-gaze-id={id}
       className={`aac-tile aac-tile--${tone} ${className}`}
       onClick={onClick}
@@ -55,20 +81,27 @@ function messageForNotification(result: NotificationResult): string {
 }
 
 export default function Board({
-  settings, onSaveSettings, onSettingsUpdated, onRecalibrate, onDiagnostics, onCameraCheck,
-  trackingReady, cameraLabel, cameras, gazePaused, onPauseChange,
+  settings, suggestedMode, onModeConfirmed, onHistoryChange, onLearningUpdated, onSaveSettings, onSettingsUpdated, onRecalibrate, onDiagnostics, onCameraCheck,
+  trackingReady, testTrackingReady, canQuickCalibrate, cameraLabel, cameras, gazePaused, onPauseChange, profileList, onProfileUpdate,
+  dwellMs, frameReading, onSetTestAlgorithm,
 }: BoardProps) {
-  const [screen, setScreen] = useState<Screen>('home');
+  const [screen, setScreen] = useState<Screen>(settings.tutorialSeen ? 'home' : 'tutorial');
+  const [savingMode, setSavingMode] = useState(false);
   const [category, setCategory] = useState<PhraseCategory>('Основное');
   const [page, setPage] = useState(0);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('access');
+  const [lastPhraseId, setLastPhraseId] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
   const [lastPhrase, setLastPhrase] = useState('');
   const [speechError, setSpeechError] = useState('');
   const [notificationStatus, setNotificationStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [phraseDraft, setPhraseDraft] = useState('');
-  const [editingPhrase, setEditingPhrase] = useState<number | null>(null);
+  const [editingPhrase, setEditingPhrase] = useState<string | null>(null);
+  const [pendingDeletion, setPendingDeletion] = useState<string | null>(null);
+  const [savingPhrases, setSavingPhrases] = useState(false);
+  const [savingSpeech, setSavingSpeech] = useState(false);
   const [customPage, setCustomPage] = useState(0);
   const [tokenDraft, setTokenDraft] = useState('');
   const [chatIdDraft, setChatIdDraft] = useState(settings.telegram.chatId);
@@ -76,11 +109,22 @@ export default function Board({
   const [messageDraft, setMessageDraft] = useState(settings.telegram.message);
   const speech = useRef<SpeechService | null>(null);
   const busyRef = useRef(false);
+  const phraseWrite = useRef(false);
+  const speechWrite = useRef(false);
+  const screenTitle = useRef<HTMLHeadingElement>(null);
+  const pausedTitle = useRef<HTMLHeadingElement>(null);
+  const modeWrite = useRef(false);
+  const mode = gazeModes[settings.gazeMode];
+  const language = settings.language;
+  const t = (text: string, ...values: (string | number)[]) => translate(language, text, ...values);
+  const shownScreen = suggestedMode ? 'mode' : screen;
+  const workspace = ['keyboard', 'medical', 'analytics', 'profiles'].includes(shownScreen);
+  const standalone = workspace || ['tools', 'tutorial', 'calibration'].includes(shownScreen);
 
   useEffect(() => {
     if (!('speechSynthesis' in window)) return;
     speech.current = new SpeechService(window.speechSynthesis);
-    const updateVoices = () => setVoices(russianVoices(window.speechSynthesis));
+    const updateVoices = () => setVoices(localVoices(window.speechSynthesis, language));
     updateVoices();
     window.speechSynthesis.addEventListener('voiceschanged', updateVoices);
     return () => {
@@ -88,37 +132,58 @@ export default function Board({
       speech.current?.stop();
       speech.current = null;
     };
-  }, []);
+  }, [language]);
 
   useEffect(() => {
-    if (gazePaused) setScreen('paused');
-    else if (screen === 'paused') setScreen('home');
-  }, [gazePaused, screen]);
+    (gazePaused ? pausedTitle : screenTitle).current?.focus({ preventScroll: true });
+  }, [shownScreen, gazePaused]);
 
   useEffect(() => {
     if (screen !== 'settings' || settingsPage !== 'telegram') setTokenDraft('');
-  }, [screen, settingsPage]);
+    if (screen !== 'settings' || settingsPage !== 'phrases' || gazePaused) { setPendingDeletion(null); setConfirmClear(false); }
+  }, [screen, settingsPage, gazePaused]);
 
-  const speak = useCallback((text: string) => {
-    setLastPhrase(text);
+  const speak = useCallback((text: string, remember = true, custom = false) => {
+    if (remember) {
+      setLastPhrase(text);
+      if (custom) setLastPhraseId(`custom:${text}`);
+    }
     setSpeechError('');
     if (!speech.current) {
-      setSpeechError('Озвучивание недоступно. Фраза показана на экране.');
+      setSpeechError('Озвучивание недоступно.');
       return;
     }
-    speech.current.speak(text, settings.speech, setSpeechError);
-  }, [settings.speech]);
+    speech.current.speak(custom ? text : translate(language, text), settings.speech, setSpeechError, language);
+  }, [settings.speech, language]);
 
-  const activatePhrase = (text: string) => {
-    if (text === 'Позвать помощь') {
-      setNotificationStatus('');
-      setScreen('help');
-      return;
+  const speakMessage = (message: string, _language: Language) => speak(message, true, true);
+  const rememberWords = (words: string[]) => {
+    void window.gaze.rememberWords(words).then((wordHistory) => {
+      onLearningUpdated({ wordHistory });
+    }, () => setNotificationStatus('Не удалось сохранить историю.'));
+  };
+  const saveAnalytics = async (run: AnalyticsRun) => {
+    onLearningUpdated({ analytics: await window.gaze.saveAnalytics(run) });
+  };
+  const exportAnalytics = async () => {
+    try {
+      if (await window.gaze.exportAnalytics()) setNotificationStatus('Отчёт CSV сохранён.');
+    } catch {
+      setNotificationStatus('Не удалось сохранить отчёт CSV.');
     }
-    speak(text);
   };
 
-  const savePatch = useCallback(async (patch: Partial<AppSettings>) => {
+  const openHelp = () => { setNotificationStatus(''); setScreen('help'); };
+  const record = (id: string) => {
+    setLastPhraseId(id);
+    void window.gaze.recordPhrase(id).then(onHistoryChange, () => setNotificationStatus('Не удалось сохранить историю.'));
+  };
+  const activatePhrase = (phrase: Phrase) => {
+    if (phrase.category === 'Помощь' && phrase.text === 'Позвать помощь') openHelp();
+    else { record(phraseId(phrase)); speak(phrase.text, true, phraseId(phrase).startsWith("custom:")); }
+  };
+
+  const savePatch = useCallback(async (patch: SettingsPatch) => {
     try {
       await onSaveSettings(patch);
       setNotificationStatus('Настройки сохранены.');
@@ -127,15 +192,33 @@ export default function Board({
     }
   }, [onSaveSettings]);
 
+  const custom = useMemo(() => settings.customPhrases.map((text) => ({ text, category: 'Общение' as const, icon: '❞', custom: true })), [settings.customPhrases]);
   const allCategoryPhrases = useMemo(() => {
     const predefined = phrases.filter((phrase) => phrase.category === category);
     return category === 'Общение'
-      ? [...predefined, ...settings.customPhrases.map((text) => ({ text, category: 'Общение' as const, icon: '❞' }))]
+      ? [...predefined, ...custom]
       : predefined;
-  }, [category, settings.customPhrases]);
-  const pages = Math.max(1, Math.ceil(allCategoryPhrases.length / 8));
-  const visiblePhrases = allCategoryPhrases.slice(page * 8, page * 8 + 8);
-  const customPages = Math.max(1, Math.ceil(settings.customPhrases.length / 5));
+  }, [category, custom]);
+  const phraseColumns = allCategoryPhrases.some((phrase) => phrase.text.length > 42) ? 2 : 4;
+  const phrasesPerPage = phraseColumns * 2;
+  const pages = Math.max(1, Math.ceil(allCategoryPhrases.length / phrasesPerPage));
+  const currentPage = Math.min(page, pages - 1);
+  const firstPhrase = currentPage * phrasesPerPage;
+  const visiblePhrases = allCategoryPhrases.slice(firstPhrase, firstPhrase + phrasesPerPage);
+  const phraseGrid = [
+    'aac-grid aac-grid--phrases',
+    phraseColumns === 2 ? 'aac-grid--wide-phrases' : '',
+    visiblePhrases.length <= phraseColumns ? 'aac-grid--one-row' : '',
+  ].join(' ');
+  const customPages = Math.max(1, Math.ceil(settings.customPhrases.length / CUSTOM_PHRASES_PER_PAGE));
+  const firstCustom = customPage * CUSTOM_PHRASES_PER_PAGE;
+  const suggestions = useMemo(() => {
+    const byId = new Map([...phrases, ...custom].map((phrase) => [phraseId(phrase), phrase]));
+    const current = lastPhraseId || settings.phraseHistory.at(-1) || '';
+    const ranked = predictNext(settings.phraseHistory, current, new Set(byId.keys())).map(({ id }) => byId.get(id)!);
+    return [...ranked, ...suggestedPhrases(byId.get(current)?.text ?? '').filter((phrase) => !ranked.includes(phrase))].slice(0, 3);
+  }, [custom, lastPhraseId, settings.phraseHistory]);
+  const selectedVoice = preferredVoice(voices, settings.speech.voiceURI);
 
   const sendHelp = async () => {
     if (busyRef.current) return;
@@ -143,6 +226,7 @@ export default function Board({
     setBusy(true);
     setNotificationStatus('Отправляем уведомление…');
     speak('Позвать помощь');
+    record('preset:Позвать помощь');
     try {
       const result = await window.gaze.sendHelpNotification();
       setNotificationStatus(messageForNotification(result));
@@ -159,12 +243,12 @@ export default function Board({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
-    setNotificationStatus('Отправляем проверочное сообщение…');
+    setNotificationStatus('Проверяем подключение Telegram…');
     try {
       const result = await window.gaze.sendTestNotification();
       setNotificationStatus(messageForNotification(result));
     } catch {
-      setNotificationStatus('Проверочное сообщение не отправлено.');
+      setNotificationStatus('Не удалось проверить подключение Telegram.');
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -203,35 +287,57 @@ export default function Board({
     }
   };
 
-  const saveCustomPhrase = async () => {
-    const text = phraseDraft.trim();
-    if (!text || text.length > 100) {
-      setNotificationStatus('Введите фразу длиной от 1 до 100 символов.');
-      return;
-    }
-    const next = [...settings.customPhrases];
-    if (editingPhrase === null) next.push(text);
-    else next[editingPhrase] = text;
+  const persistPhrases = async (next: string[]): Promise<boolean> => {
+    if (phraseWrite.current) return false;
+    let valid: string[];
     try {
-      const updated = await window.gaze.saveCustomPhrases(next);
-      onSettingsUpdated(updated);
-      setPhraseDraft('');
-      setEditingPhrase(null);
-      setNotificationStatus('Фраза сохранена.');
+      valid = validatePhrases(next);
+    } catch (error) {
+      setNotificationStatus(error instanceof Error ? error.message : 'Проверьте текст фразы.');
+      return false;
+    }
+
+    phraseWrite.current = true;
+    setSavingPhrases(true);
+    try {
+      onSettingsUpdated(await window.gaze.saveCustomPhrases(valid));
+      return true;
     } catch {
-      setNotificationStatus('Не удалось сохранить фразу.');
+      setNotificationStatus('Не удалось сохранить изменения. Повторите попытку.');
+      return false;
+    } finally {
+      phraseWrite.current = false;
+      setSavingPhrases(false);
     }
   };
 
-  const deleteCustomPhrase = async (index: number) => {
-    try {
-      const updated = await window.gaze.saveCustomPhrases(settings.customPhrases.filter((_, itemIndex) => itemIndex !== index));
-      onSettingsUpdated(updated);
-      setNotificationStatus('Фраза удалена.');
-      setCustomPage((value) => Math.min(value, Math.max(0, Math.ceil(updated.customPhrases.length / 5) - 1)));
-    } catch {
-      setNotificationStatus('Не удалось удалить фразу.');
+  const clearPhraseEditor = () => { setEditingPhrase(null); setPhraseDraft(''); };
+
+  const saveCustomPhrase = async () => {
+    const text = phraseDraft.trim();
+    if (!text) { setNotificationStatus('Введите текст фразы.'); return; }
+    const next = [...settings.customPhrases];
+    if (editingPhrase === null) next.push(text);
+    else {
+      const index = next.indexOf(editingPhrase);
+      if (index < 0) { setNotificationStatus('Эта фраза уже удалена.'); return; }
+      next[index] = text;
     }
+    if (!await persistPhrases(next)) return;
+    if (editingPhrase === null) setCustomPage(Math.floor((next.length - 1) / CUSTOM_PHRASES_PER_PAGE));
+    clearPhraseEditor();
+    setPendingDeletion(null);
+    setNotificationStatus('Фраза сохранена.');
+  };
+
+  const deleteCustomPhrase = async (text: string) => {
+    if (pendingDeletion !== text) { setPendingDeletion(text); return; }
+    const next = settings.customPhrases.filter((phrase) => phrase !== text);
+    if (!await persistPhrases(next)) return;
+    if (editingPhrase === text) clearPhraseEditor();
+    setPendingDeletion(null);
+    setCustomPage((value) => Math.min(value, Math.max(0, Math.ceil(next.length / CUSTOM_PHRASES_PER_PAGE) - 1)));
+    setNotificationStatus('Фраза удалена.');
   };
 
   const toggleFullscreen = async () => {
@@ -258,10 +364,22 @@ export default function Board({
     void savePatch({ cameraId: cameras[(current + 1) % cameras.length].deviceId });
   };
 
+  const saveSpeech = async (patch: Partial<SpeechSettings>) => {
+    if (speechWrite.current) return;
+    speechWrite.current = true;
+    setSavingSpeech(true);
+    try {
+      await savePatch({ speech: { ...settings.speech, ...patch } });
+    } finally {
+      speechWrite.current = false;
+      setSavingSpeech(false);
+    }
+  };
+
   const nextVoice = () => {
-    if (voices.length === 0) return;
-    const current = voices.findIndex((voice) => voice.voiceURI === settings.speech.voiceURI);
-    void savePatch({ speech: { ...settings.speech, voiceURI: voices[(current + 1) % voices.length].voiceURI } });
+    if (!selectedVoice || voices.length < 2) return;
+    const current = voices.indexOf(selectedVoice);
+    void saveSpeech({ voiceURI: voices[(current + 1) % voices.length].voiceURI });
   };
 
   const navigateHome = () => { setScreen('home'); setPage(0); };
@@ -269,19 +387,46 @@ export default function Board({
     if (screen === 'phrases') { setScreen('categories'); setPage(0); }
     else navigateHome();
   };
+  const backToTools = () => setScreen('tools');
+  const finishTutorial = async () => {
+    await savePatch({ tutorialSeen: true });
+    navigateHome();
+  };
+  const chooseMode = async (gazeMode: GazeMode) => {
+    if (modeWrite.current) return;
+    modeWrite.current = true;
+    setSavingMode(true);
+    try {
+      await onSaveSettings({ gazeMode });
+      onModeConfirmed();
+      if (settings.tutorialSeen) navigateHome();
+      else setScreen('tutorial');
+    } catch {
+      setNotificationStatus('Не удалось сохранить режим.');
+    } finally {
+      modeWrite.current = false;
+      setSavingMode(false);
+    }
+  };
 
-  if (screen === 'paused') {
-    return (
+  const toast = (speechError || notificationStatus) && <div className={`aac-toast ${speechError ? 'aac-toast--error' : ''}`} role="status">
+    <div className="aac-toast__messages">
+      {speechError && <span>{t(speechError)}</span>}
+      {notificationStatus && <span>{t(notificationStatus)}</span>}
+    </div>
+    <button type="button" data-gaze-id="toast-close" onClick={() => { setSpeechError(''); setNotificationStatus(''); }} aria-label={t('Закрыть сообщение')}>×</button>
+  </div>;
+
+  return <>
+    {gazePaused && (
       <main className="aac-shell aac-shell--paused">
         <div className="aac-pause-mark" aria-hidden="true">Ⅱ</div>
-        <h1>Управление взглядом на паузе</h1>
-        <p>Продолжить можно взглядом, мышью или клавиатурой.</p>
-        <Tile id="resume-gaze" label="Продолжить" icon="▶" tone="teal" className="aac-resume" onClick={() => { onPauseChange(false); setScreen('home'); }} />
+        <h1 ref={pausedTitle} tabIndex={-1}>{t('Управление взглядом на паузе')}</h1>
+        <p>{t('Продолжить можно взглядом, мышью или клавиатурой.')}</p>
+        <Tile id="resume-gaze" label={t('Продолжить')} icon="▶" tone="teal" className="aac-resume" onClick={() => onPauseChange(false)} />
       </main>
-    );
-  }
-
-  return (
+    )}
+    <div hidden={gazePaused}>
     <main className="aac-shell">
       <header className="aac-header">
         <div className="aac-brand">
@@ -290,207 +435,325 @@ export default function Board({
         </div>
         <div className="aac-header__status" role="status">
           <span className={`aac-status-dot ${trackingReady ? 'aac-status-dot--ready' : ''}`} />
-          <span>{trackingReady ? 'Взгляд активен' : cameraLabel}</span>
+          <span>{trackingReady ? `${t('Взгляд активен')}${frameReading?.stability != null ? ` · ${Math.round(frameReading.stability * 100)}%` : ''}` : cameraLabel}</span>
         </div>
         <div className="aac-header__telegram">
           <span className={`aac-status-dot ${settings.telegram.configured ? 'aac-status-dot--ready' : ''}`} />
-          Telegram {settings.telegram.configured ? 'настроен' : 'не настроен'}
+          Telegram {t(settings.telegram.configured ? 'настроен' : 'не настроен')}
         </div>
       </header>
 
       <div className="aac-content">
-        {screen === 'home' && <>
+        {shownScreen === 'tools' && <>
+          <div className="aac-page-heading"><h1 ref={screenTitle} tabIndex={-1}>{t('Инструменты')}</h1></div>
+          <div className="aac-grid aac-grid--tools">
+            <Tile id="tool-keyboard" label={t('Клавиатура')} icon="⌨" onClick={() => setScreen('keyboard')} />
+            <Tile id="tool-medical" label={t('Медицинский режим')} icon="✚" tone="coral" onClick={() => setScreen('medical')} />
+            <Tile id="tool-analytics" label={t('Тест точности')} icon="▥" onClick={() => setScreen('analytics')} />
+            <Tile id="tool-profiles" label={t('Профили')} icon="◎" onClick={() => setScreen('profiles')} />
+            <Tile id="tool-tutorial" label={t('Обучение')} icon="?" onClick={() => setScreen('tutorial')} />
+          </div>
+        </>}
+        {shownScreen === 'keyboard' && <GazeKeyboard language={language} lowAccuracy={settings.gazeMode === 'low'}
+          wordHistory={settings.wordHistory} onRememberWords={rememberWords} onSpeak={speakMessage} onBack={backToTools} />}
+        {shownScreen === 'medical' && <MedicalBoard language={language} onSpeak={speakMessage} onBack={backToTools} />}
+        {shownScreen === 'analytics' && <AnalyticsScreen language={language} onBack={backToTools} trackingReady={testTrackingReady}
+          frameReading={frameReading} configuration={{ dwellMs, sensitivity: settings.sensitivity,
+            calibrationError: settings.calibration?.validationError ?? null, calibrationTimestamp: settings.calibration?.createdAt ?? null,
+            deviceId: settings.calibration?.cameraId ?? null }}
+          onSetAlgorithm={onSetTestAlgorithm} runs={settings.analytics} onSave={saveAnalytics} onExport={exportAnalytics} />}
+        {shownScreen === 'profiles' && <Profiles language={language} list={profileList} onUpdate={onProfileUpdate} />}
+        {shownScreen === 'tutorial' && <section className="tutorial-screen">
+          <h1 ref={screenTitle} tabIndex={-1}>{t('Обучение')}</h1>
+          <ol>
+            <li>{t('Расположитесь напротив камеры и пройдите калибровку по точкам.')}</li>
+            <li>{t('Смотрите на кнопку до заполнения полосы. Чтобы нажать её снова, сначала отведите взгляд.')}</li>
+            <li>{t('Потренируйтесь на кнопке ниже. Можно также использовать мышь или Tab и Enter.')}</li>
+          </ol>
+          <Tile id="tutorial-practice" label={t('Попробовать выбор')} icon="◎" onClick={() => setNotificationStatus('Выбор сработал.')} />
+          <Tile id="tutorial-done" label={t('К общению')} tone="teal" onClick={() => void finishTutorial()} />
+        </section>}
+        {shownScreen === 'calibration' && <>
+          <div className="aac-page-heading"><h1 ref={screenTitle} tabIndex={-1}>{t('Калибровка')}</h1></div>
+          <div className="aac-grid aac-grid--modes">
+            <Tile id="calibration-five" label={t('5 точек')} onClick={() => onRecalibrate('five')} />
+            <Tile id="calibration-nine" label={t('9 точек')} onClick={() => onRecalibrate('nine')} />
+            <Tile id="calibration-quick" label={t('Быстрая калибровка')} disabled={!canQuickCalibrate} onClick={() => onRecalibrate('quick')} />
+          </div>
+        </>}
+        {shownScreen === 'mode' && <>
+          <div className="aac-page-heading"><div>
+            <h1 ref={screenTitle} tabIndex={-1}>{t('Режим взгляда')}</h1>
+          </div></div>
+          <div className="aac-grid aac-grid--modes">
+            {(Object.keys(gazeModes) as GazeMode[]).map((id) => <Tile key={id} id={`mode-${id}`}
+              label={t(MODE_LABELS[id])} tone={suggestedMode === id ? 'teal' : 'default'}
+              detail={t("{0} кнопок · {1} с", gazeModes[id].buttons, gazeModes[id].dwellMs / 1000) + (suggestedMode === id ? " · " + t("Рекомендуется") : "")}
+              disabled={savingMode} onClick={() => void chooseMode(id)} />)}
+          </div>
+          {!suggestedMode && <Tile id="mode-back" label={t('Назад')} onClick={() => setScreen('settings')} />}
+        </>}
+        {shownScreen === 'home' && <>
           <div className="aac-page-heading">
-            <div><span className="aac-overline">Панель общения</span><h1>Выберите фразу</h1></div>
-            <span className="aac-heading-aside">Удерживайте взгляд на кнопке</span>
+            <div><span className="aac-overline">{t('Панель общения')}</span><h1 ref={screenTitle} tabIndex={-1}>{t('Выберите фразу')}</h1></div>
+            <span className="aac-heading-aside">{t('Удерживайте взгляд на кнопке')}</span>
           </div>
-          <div className="aac-grid aac-grid--home">
-            {mainPhrases.map((phrase, index) => (
-              <Tile key={phrase.text} id={`home-phrase-${index}`} label={phrase.text} icon={phrase.icon}
+          <div className={`aac-grid aac-grid--home aac-grid--${settings.gazeMode}`}>
+            {mainPhrases.slice(0, mode.buttons - 1).map((phrase, index) => (
+              <Tile key={phrase.text} id={`home-phrase-${index}`} label={t(phrase.text)} icon={phrase.icon}
                 tone={index === 2 ? 'coral' : index === 3 || index === 4 ? 'sky' : 'default'}
-                onClick={() => activatePhrase(phrase.text)} />
+                onClick={() => activatePhrase(phrase)} />
             ))}
-            <Tile id="home-help" label="Позвать помощь" icon="🔔" tone="coral"
-              className="aac-help-tile" onClick={() => { setNotificationStatus(''); setScreen('help'); }} />
+            <Tile id="home-help" label={t('Позвать помощь')} icon="🔔" tone="coral"
+              className="aac-help-tile" onClick={openHelp} />
           </div>
-          {lastPhrase && suggestedPhrases(lastPhrase).length > 0 && (
-            <div className="aac-suggestions">
-              <span>Следом можно сказать</span>
-              {suggestedPhrases(lastPhrase).map((phrase, index) => (
-                <button key={phrase.text} type="button" data-gaze-id={`suggest-${index}`}
-                  className="aac-suggestion" onClick={() => activatePhrase(phrase.text)}>{phrase.text}</button>
-              ))}
-            </div>
-          )}
         </>}
 
-        {screen === 'categories' && <>
+        {shownScreen === 'categories' && <>
           <div className="aac-page-heading">
-            <div><span className="aac-overline">Все фразы</span><h1>Категории</h1></div>
-            <span className="aac-heading-aside">Выберите подходящую тему</span>
+            <div><span className="aac-overline">{t('Все фразы')}</span><h1 ref={screenTitle} tabIndex={-1}>{t('Категории')}</h1></div>
+            <span className="aac-heading-aside">{t('Выберите подходящую тему')}</span>
           </div>
           <div className="aac-grid aac-grid--categories">
             {categories.map((item, index) => (
-              <Tile key={item.name} id={`category-${index}`} label={item.name}
-                detail={item.description} icon={item.icon} tone={index === 6 ? 'coral' : 'default'}
+              <Tile key={item.name} id={`category-${index}`} label={t(item.name)}
+                detail={t(item.description)} icon={item.icon} tone={index === 6 ? 'coral' : 'default'}
                 onClick={() => { setCategory(item.name); setPage(0); setScreen('phrases'); }} />
             ))}
           </div>
         </>}
 
-        {screen === 'phrases' && <>
+        {shownScreen === 'phrases' && <>
           <div className="aac-page-heading">
-            <div><span className="aac-overline">Категории / {category}</span><h1>{category}</h1></div>
-            <span className="aac-heading-aside">Страница {Math.min(page + 1, pages)} из {pages}</span>
+            <div><span className="aac-overline">{t('Все фразы')}</span><h1 ref={screenTitle} tabIndex={-1}>{t(category)}</h1></div>
+            {pages > 1 && <span className="aac-heading-aside" aria-live="polite">{t("Страница {0} из {1}", currentPage + 1, pages)}</span>}
           </div>
-          <div className="aac-grid aac-grid--phrases">
+          <div className={phraseGrid}>
             {visiblePhrases.map((phrase, index) => (
-              <Tile key={`${phrase.text}-${index}`} id={`phrase-${category}-${page}-${index}`}
-                label={phrase.text} icon={phrase.icon} onClick={() => activatePhrase(phrase.text)} />
+              <Tile key={`${phrase.text}-${index}`} id={`phrase-${category}-${currentPage}-${index}`}
+                label={phraseId(phrase).startsWith("custom:") ? phrase.text : t(phrase.text)} icon={phrase.icon} onClick={() => activatePhrase(phrase)} />
             ))}
           </div>
           {pages > 1 && <div className="aac-pager">
-            <Tile id="phrases-prev" label="Назад по фразам" icon="←"
-              onClick={() => setPage((value) => Math.max(0, value - 1))} disabled={page === 0} />
-            <Tile id="phrases-next" label="Следующие фразы" icon="→"
-              onClick={() => setPage((value) => Math.min(pages - 1, value + 1))} disabled={page >= pages - 1} />
+            <Tile id="phrases-prev" label={t('Назад по фразам')} icon="←"
+              onClick={() => setPage(currentPage - 1)} disabled={currentPage === 0} />
+            <Tile id="phrases-next" label={t('Следующие фразы')} icon="→"
+              onClick={() => setPage(currentPage + 1)} disabled={currentPage >= pages - 1} />
           </div>}
         </>}
+        {(shownScreen === 'home' || shownScreen === 'phrases') && suggestions.length > 0 && (
+          <section className="aac-suggestions" aria-label={t('Подсказки к последней фразе')}>
+            <span>{t('Подсказки')}</span>
+            {suggestions.map((phrase, index) => (
+              <Tile key={phrase.text} id={`suggest-${index}`} label={phraseId(phrase).startsWith("custom:") ? phrase.text : t(phrase.text)}
+                className="aac-suggestion" onClick={() => activatePhrase(phrase)} />
+            ))}
+          </section>
+        )}
 
-        {screen === 'help' && <div className="aac-help-screen">
+        {shownScreen === 'help' && <div className="aac-help-screen">
           <div className="aac-help-screen__symbol" aria-hidden="true">🔔</div>
-          <span className="aac-overline">Вызов помощи</span>
-          <h1>Позвать помощь?</h1>
-          <p>После подтверждения прозвучит фраза и будет отправлено сообщение в Telegram, если он настроен и доступен.</p>
+          <span className="aac-overline">{t('Вызов помощи')}</span>
+          <h1 ref={screenTitle} tabIndex={-1}>{t('Позвать помощь?')}</h1>
+          <p>{t('После подтверждения прозвучит фраза и будет отправлено сообщение в Telegram, если он настроен и доступен.')}</p>
           <div className="aac-help-actions">
-            <Tile id="help-confirm" label={busy ? 'Отправляем…' : 'Подтвердить'} icon="✓" tone="coral"
+            <Tile id="help-confirm" label={t(busy ? 'Отправляем…' : 'Подтвердить')} icon="✓" tone="coral"
               onClick={() => void sendHelp()} disabled={busy} />
-            <Tile id="help-cancel" label="Отмена" icon="×" onClick={navigateHome} disabled={busy} />
+            <Tile id="help-cancel" label={t('Отмена')} icon="×" onClick={navigateHome} disabled={busy} />
           </div>
         </div>}
 
-        {screen === 'exit' && <div className="aac-help-screen">
+        {shownScreen === 'exit' && <div className="aac-help-screen">
           <div className="aac-help-screen__symbol aac-help-screen__symbol--exit" aria-hidden="true">⏻</div>
-          <span className="aac-overline">Завершение работы</span>
-          <h1>Закрыть приложение?</h1>
+          <span className="aac-overline">{t('Завершение работы')}</span>
+          <h1 ref={screenTitle} tabIndex={-1}>{t('Закрыть приложение?')}</h1>
           <div className="aac-help-actions">
-            <Tile id="exit-confirm" label="Закрыть" icon="✓" tone="coral" onClick={() => window.gaze.quit()} />
-            <Tile id="exit-cancel" label="Отмена" icon="×" onClick={navigateHome} />
+            <Tile id="exit-confirm" label={t('Закрыть')} icon="✓" tone="coral" onClick={() => window.gaze.quit()} />
+            <Tile id="exit-cancel" label={t('Отмена')} icon="×" onClick={navigateHome} />
           </div>
         </div>}
 
-        {screen === 'settings' && <>
+        {shownScreen === 'settings' && <>
           <div className="aac-page-heading">
-            <div><span className="aac-overline">Для пользователя и помощника</span><h1>Настройки</h1></div>
+            <div><span className="aac-overline">{t('Для пользователя и помощника')}</span><h1 ref={screenTitle} tabIndex={-1}>{t('Настройки')}</h1></div>
           </div>
           <div className="aac-settings-tabs">
-            {([['access', 'Управление'], ['speech', 'Озвучивание'], ['telegram', 'Telegram'], ['phrases', 'Мои фразы']] as [SettingsPage, string][]).map(([id, label]) => (
+            {([['access', 'Управление'], ['tracking', 'Трекинг'], ['speech', 'Озвучивание'], ['telegram', 'Telegram'], ['phrases', 'Мои фразы'], ['language', 'Язык']] as [SettingsPage, string][]).map(([id, label]) => (
               <button key={id} type="button" data-gaze-id={`settings-tab-${id}`}
                 className={`aac-tab ${settingsPage === id ? 'aac-tab--active' : ''}`}
-                onClick={() => setSettingsPage(id)}>{label}</button>
+                aria-pressed={settingsPage === id}
+                onClick={() => setSettingsPage(id)}>{t(label)}</button>
             ))}
           </div>
           <div className="aac-settings-body">
             {settingsPage === 'access' && <div className="aac-settings-grid">
               <div className="aac-setting">
-                <span className="aac-setting__label">Время удержания взгляда</span>
-                <strong>{(settings.dwellMs / 1000).toFixed(1)} с</strong>
+                <span className="aac-setting__label">{t('Режим взгляда')}</span>
+                <strong>{t(MODE_LABELS[settings.gazeMode])}</strong>
                 <div className="aac-setting__actions">
-                  <Tile id="dwell-down" label="− 0,5 с" onClick={() => void savePatch({ dwellMs: Math.max(500, settings.dwellMs - 500) })} disabled={settings.dwellMs <= 500} />
-                  <Tile id="dwell-up" label="+ 0,5 с" onClick={() => void savePatch({ dwellMs: Math.min(5000, settings.dwellMs + 500) })} disabled={settings.dwellMs >= 5000} />
+                  <Tile id="change-mode" label={t('Изменить режим')} onClick={() => setScreen('mode')} />
                 </div>
               </div>
               <div className="aac-setting">
-                <span className="aac-setting__label">Камера</span>
+                <span className="aac-setting__label">{t('Камера')}</span>
                 <strong className="aac-setting__value">{cameras.find((camera) => camera.deviceId === settings.cameraId)?.label || cameraLabel}</strong>
                 <div className="aac-setting__actions">
-                  <Tile id="camera-next" label="Сменить камеру" icon="↺" onClick={nextCamera} disabled={cameras.length === 0 || (cameras.length === 1 && cameras[0].deviceId === settings.cameraId)} />
-                  <Tile id="camera-check" label="Проверить" icon="◉" onClick={onCameraCheck} />
+                  <Tile id="camera-next" label={t('Сменить камеру')} icon="↺" onClick={nextCamera} disabled={cameras.length === 0 || (cameras.length === 1 && cameras[0].deviceId === settings.cameraId)} />
+                  <Tile id="camera-check" label={t('Проверить')} icon="◉" onClick={onCameraCheck} />
                 </div>
               </div>
               <div className="aac-setting">
-                <span className="aac-setting__label">Экран и запуск</span>
+                <span className="aac-setting__label">{t('Экран и запуск')}</span>
                 <div className="aac-setting__actions">
-                  <Tile id="fullscreen-toggle" label={`Полный экран: ${settings.fullscreen ? 'да' : 'нет'}`} onClick={() => void toggleFullscreen()} />
-                  <Tile id="autostart-toggle" label={`Автозапуск: ${settings.autostart ? 'да' : 'нет'}`} onClick={() => void toggleAutostart()} />
+                  <Tile id="fullscreen-toggle" label={`${t('Полный экран')} · ${t(settings.fullscreen ? 'Да' : 'Нет')}`} onClick={() => void toggleFullscreen()} />
+                  <Tile id="autostart-toggle" label={`${t('Автозапуск')} · ${t(settings.autostart ? 'Да' : 'Нет')}`} onClick={() => void toggleAutostart()} />
                 </div>
               </div>
               <div className="aac-setting">
-                <span className="aac-setting__label">Точность и состояние</span>
+                <span className="aac-setting__label">{t('Оформление и обучение')}</span>
                 <div className="aac-setting__actions">
-                  <Tile id="recalibrate" label="Калибровка" icon="⊕" onClick={onRecalibrate} />
-                  <Tile id="diagnostics" label="Диагностика" icon="▤" onClick={onDiagnostics} />
+                  <Tile id="theme-toggle" label={t(settings.theme === 'light' ? 'Тёмная тема' : 'Светлая тема')} icon="◐"
+                    onClick={() => void savePatch({ theme: settings.theme === 'light' ? 'dark' : 'light' })} />
+                  <Tile id="settings-tutorial" label={t('Обучение')} onClick={() => setScreen('tutorial')} />
                 </div>
               </div>
             </div>}
+            {settingsPage === 'tracking' && <div className="aac-settings-grid">
+              <div className="aac-setting">
+                <span className="aac-setting__label">{t('Алгоритм взгляда')}</span>
+                <strong>{t(settings.trackingAlgorithm === 'adaptive' ? 'Адаптивный' : 'Стандартный')}</strong>
+                <div className="aac-setting__actions">
+                  <Tile id="tracking-standard" label={t('Стандартный')} onClick={() => void savePatch({ trackingAlgorithm: 'standard' })} />
+                  <Tile id="tracking-adaptive" label={t('Адаптивный')} onClick={() => void savePatch({ trackingAlgorithm: 'adaptive' })} />
+                </div>
+              </div>
+              <div className="aac-setting">
+                <span className="aac-setting__label">{t('Чувствительность адаптивного режима')}</span>
+                <strong>{Math.round(settings.sensitivity * 100)}%</strong>
+                <div className="aac-setting__actions">
+                  <Tile id="sensitivity-less" label="−" disabled={settings.trackingAlgorithm !== 'adaptive' || settings.sensitivity <= 0.5}
+                    onClick={() => void savePatch({ sensitivity: Math.max(0.5, +(settings.sensitivity - 0.1).toFixed(1)) })} />
+                  <Tile id="sensitivity-more" label="+" disabled={settings.trackingAlgorithm !== 'adaptive' || settings.sensitivity >= 1.5}
+                    onClick={() => void savePatch({ sensitivity: Math.min(1.5, +(settings.sensitivity + 0.1).toFixed(1)) })} />
+                </div>
+              </div>
+              <div className="aac-setting">
+                <span className="aac-setting__label">{t('Время удержания')}</span>
+                <strong>{t('{0} с', dwellMs / 1000)}</strong>
+                <div className="aac-setting__actions">
+                  <Tile id="dwell-less" label="−" disabled={dwellMs <= 500} onClick={() => void savePatch({ dwellOverrideMs: Math.max(500, dwellMs - 200) })} />
+                  <Tile id="dwell-more" label="+" disabled={dwellMs >= 5000} onClick={() => void savePatch({ dwellOverrideMs: Math.min(5000, dwellMs + 200) })} />
+                  <Tile id="dwell-reset" label={t('По режиму')} disabled={settings.dwellOverrideMs === null} onClick={() => void savePatch({ dwellOverrideMs: null })} />
+                </div>
+              </div>
+              <div className="aac-setting">
+                <span className="aac-setting__label">{t('Точность и состояние')}</span>
+                <div className="aac-setting__actions">
+                  <Tile id="recalibrate" label={t('Калибровка')} icon="⊕" onClick={() => setScreen('calibration')} />
+                  <Tile id="diagnostics" label={t('Диагностика')} icon="▤" onClick={onDiagnostics} />
+                </div>
+              </div>
+            </div>}
+            {settingsPage === 'language' && <div className="aac-grid aac-grid--modes">
+              {([['RU', 'Русский'], ['KZ', 'Қазақша'], ['EN', 'English']] as const).map(([id, name]) =>
+                <Tile key={id} id={`lang-${id}`} label={`${id} · ${name}`} tone={language === id ? 'teal' : 'default'}
+                  onClick={() => void savePatch({ language: id })} />)}
+            </div>}
             {settingsPage === 'speech' && <div className="aac-settings-grid">
               <div className="aac-setting">
-                <span className="aac-setting__label">Русский голос</span>
-                <strong className="aac-setting__value">{voices.find((voice) => voice.voiceURI === settings.speech.voiceURI)?.name || voices[0]?.name || 'Не установлен'}</strong>
+                <span className="aac-setting__label">{t('Системный голос')}</span>
+                <strong className="aac-setting__value" aria-live="polite">{selectedVoice?.name ?? t('Нет локального голоса для этого языка')}</strong>
                 <div className="aac-setting__actions">
-                  <Tile id="voice-next" label="Другой голос" icon="❞" onClick={nextVoice} disabled={voices.length < 2} />
-                  <Tile id="voice-preview" label="Проверить" icon="▶" onClick={() => speak('Здравствуйте. Проверка озвучивания.')} />
+                  <Tile id="voice-next" label={t('Другой голос')} icon="❞" onClick={nextVoice} disabled={savingSpeech || voices.length < 2} />
+                  <Tile id="voice-preview" label={t('Проверить')} icon="▶" disabled={savingSpeech}
+                    onClick={() => speak('Здравствуйте. Проверка озвучивания.', false)} />
                 </div>
               </div>
               <div className="aac-setting">
-                <span className="aac-setting__label">Скорость речи</span>
-                <strong>{settings.speech.rate.toFixed(1)}×</strong>
+                <span className="aac-setting__label">{t('Скорость речи')}</span>
+                <strong aria-live="polite">{settings.speech.rate.toFixed(1)}×</strong>
                 <div className="aac-setting__actions">
-                  <Tile id="speech-slower" label="Медленнее" onClick={() => void savePatch({ speech: { ...settings.speech, rate: Math.max(0.5, +(settings.speech.rate - 0.1).toFixed(1)) } })} />
-                  <Tile id="speech-faster" label="Быстрее" onClick={() => void savePatch({ speech: { ...settings.speech, rate: Math.min(2, +(settings.speech.rate + 0.1).toFixed(1)) } })} />
+                  <Tile id="speech-slower" label={t('Медленнее')} disabled={savingSpeech || settings.speech.rate <= 0.5}
+                    onClick={() => void saveSpeech({ rate: Math.max(0.5, +(settings.speech.rate - 0.1).toFixed(1)) })} />
+                  <Tile id="speech-faster" label={t('Быстрее')} disabled={savingSpeech || settings.speech.rate >= 2}
+                    onClick={() => void saveSpeech({ rate: Math.min(2, +(settings.speech.rate + 0.1).toFixed(1)) })} />
                 </div>
               </div>
               <div className="aac-setting">
-                <span className="aac-setting__label">Громкость</span>
-                <strong>{Math.round(settings.speech.volume * 100)}%</strong>
+                <span className="aac-setting__label">{t('Громкость')}</span>
+                <strong aria-live="polite">{Math.round(settings.speech.volume * 100)}%</strong>
                 <div className="aac-setting__actions">
-                  <Tile id="volume-down" label="Тише" onClick={() => void savePatch({ speech: { ...settings.speech, volume: Math.max(0, +(settings.speech.volume - 0.1).toFixed(1)) } })} />
-                  <Tile id="volume-up" label="Громче" onClick={() => void savePatch({ speech: { ...settings.speech, volume: Math.min(1, +(settings.speech.volume + 0.1).toFixed(1)) } })} />
+                  <Tile id="volume-down" label={t('Тише')} disabled={savingSpeech || settings.speech.volume <= 0}
+                    onClick={() => void saveSpeech({ volume: Math.max(0, +(settings.speech.volume - 0.1).toFixed(1)) })} />
+                  <Tile id="volume-up" label={t('Громче')} disabled={savingSpeech || settings.speech.volume >= 1}
+                    onClick={() => void saveSpeech({ volume: Math.min(1, +(settings.speech.volume + 0.1).toFixed(1)) })} />
                 </div>
               </div>
             </div>}
             {settingsPage === 'telegram' && <div className="aac-forms-grid">
               <div className="aac-form-card">
-                <h2>Получатель</h2>
-                <label>Имя<input value={recipientDraft} onChange={(event) => setRecipientDraft(event.target.value)} maxLength={80} /></label>
+                <h2>{t('Получатель')}</h2>
+                <label>{t('Имя')}<input value={recipientDraft} onChange={(event) => setRecipientDraft(event.target.value)} maxLength={80} /></label>
                 <label>Chat ID<input value={chatIdDraft} onChange={(event) => setChatIdDraft(event.target.value)} maxLength={32} /></label>
                 <label>Bot Token<input value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} type="password"
-                  autoComplete="off" placeholder={settings.telegram.configured ? 'Сохранён защищённо' : 'Вставьте токен'} /></label>
+                  autoComplete="off" placeholder={t(settings.telegram.configured ? 'Сохранён защищённо' : 'Вставьте токен')} /></label>
                 {settings.telegram.configured && <button type="button" data-gaze-id="telegram-clear-token"
-                  className="aac-clear-token" onClick={() => void clearTelegramToken()}>Удалить токен</button>}
+                  className="aac-clear-token" onClick={() => void clearTelegramToken()}>{t('Удалить токен')}</button>}
               </div>
               <div className="aac-form-card">
-                <h2>Сообщение</h2>
-                <label>Текст уведомления<textarea value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} maxLength={500} /></label>
+                <h2>{t('Сообщение')}</h2>
+                <label>{t('Текст уведомления')}<textarea value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} maxLength={500} /></label>
                 <div className="aac-form-actions">
-                  <Tile id="telegram-save" label="Сохранить" icon="✓" tone="teal" onClick={() => void saveTelegram()} />
-                  <Tile id="telegram-test" label="Тест отправки" icon="↗" onClick={() => void sendTest()} disabled={busy || !settings.telegram.configured} />
+                  <Tile id="telegram-save" label={t('Сохранить')} icon="✓" tone="teal" onClick={() => void saveTelegram()} />
+                  <Tile id="telegram-test" label={t('Проверить связь')} icon="↗" onClick={() => void sendTest()} disabled={busy || !settings.telegram.configured} />
                 </div>
               </div>
             </div>}
             {settingsPage === 'phrases' && <div className="aac-forms-grid">
-              <div className="aac-form-card">
-                <h2>{editingPhrase === null ? 'Новая фраза' : 'Редактирование'}</h2>
-                <label>Текст фразы<input value={phraseDraft} onChange={(event) => setPhraseDraft(event.target.value)} maxLength={100} placeholder="Введите фразу" /></label>
+              <form className="aac-form-card" onSubmit={(event) => { event.preventDefault(); void saveCustomPhrase(); }}>
                 <div className="aac-form-actions">
-                  <Tile id="custom-save" label="Сохранить" icon="✓" tone="teal" onClick={() => void saveCustomPhrase()} />
-                  {editingPhrase !== null && <Tile id="custom-cancel" label="Отмена" onClick={() => { setEditingPhrase(null); setPhraseDraft(''); }} />}
+                  <Tile id="clear-history" label={t(confirmClear ? 'Отмена' : 'Очистить историю подсказок')}
+                    disabled={settings.phraseHistory.length === 0} onClick={() => setConfirmClear(!confirmClear)} />
+                  {confirmClear && <Tile id="confirm-clear-history" label={t('Подтвердить')} onClick={() => {
+                    setConfirmClear(false);
+                    void window.gaze.clearPhraseHistory().then((history) => {
+                      onHistoryChange(history);
+                      setNotificationStatus('История очищена.');
+                    }, () => setNotificationStatus('Не удалось очистить историю.'));
+                  }} />}
                 </div>
-              </div>
+                <h2>{t(editingPhrase === null ? 'Новая фраза' : 'Редактирование')}</h2>
+                <label>{t('Текст фразы')}<input value={phraseDraft} disabled={savingPhrases}
+                  onChange={(event) => setPhraseDraft(event.target.value)} maxLength={100} placeholder={t('Введите фразу')} /></label>
+                <div className="aac-form-actions">
+                  <Tile id="custom-save" label={t('Сохранить')} icon="✓" tone="teal" type="submit" disabled={savingPhrases} />
+                  {editingPhrase !== null && <Tile id="custom-cancel" label={t('Отмена')} disabled={savingPhrases} onClick={clearPhraseEditor} />}
+                </div>
+              </form>
               <div className="aac-form-card aac-custom-list">
-                <h2>Сохранённые фразы</h2>
-                {settings.customPhrases.length === 0 && <p>Добавленные фразы появятся в категории «Общение».</p>}
-                {settings.customPhrases.slice(customPage * 5, customPage * 5 + 5).map((phrase, index) => {
-                  const phraseIndex = customPage * 5 + index;
-                  return <div className="aac-custom-row" key={`${phrase}-${phraseIndex}`}>
-                    <span>{phrase}</span>
-                    <button type="button" data-gaze-id={`custom-edit-${phraseIndex}`} onClick={() => { setEditingPhrase(phraseIndex); setPhraseDraft(phrase); }}>Изменить</button>
-                    <button type="button" data-gaze-id={`custom-delete-${phraseIndex}`} onClick={() => void deleteCustomPhrase(phraseIndex)}>Удалить</button>
+                <h2>{t('Сохранённые фразы')}</h2>
+                {settings.customPhrases.length === 0 && <p>{t('Добавленные фразы появятся в категории «Общение».')}</p>}
+                {settings.customPhrases.slice(firstCustom, firstCustom + CUSTOM_PHRASES_PER_PAGE).map((phrase, index) => {
+                  const phraseIndex = firstCustom + index;
+                  const confirming = pendingDeletion === phrase;
+                  return <div className="aac-custom-row" key={phrase}>
+                    <span title={phrase}>{confirming ? t('Удалить «{0}»?', phrase) : phrase}</span>
+                    <button type="button" disabled={savingPhrases}
+                      data-gaze-id={confirming ? `custom-confirm-delete-${phraseIndex}` : `custom-edit-${phraseIndex}`}
+                      onClick={() => {
+                        if (confirming) void deleteCustomPhrase(phrase);
+                        else { setEditingPhrase(phrase); setPhraseDraft(phrase); setPendingDeletion(null); }
+                      }}>{t(confirming ? 'Подтвердить' : 'Изменить')}</button>
+                    <button type="button" disabled={savingPhrases}
+                      data-gaze-id={confirming ? `custom-keep-${phraseIndex}` : `custom-delete-${phraseIndex}`}
+                      onClick={() => setPendingDeletion(confirming ? null : phrase)}>{t(confirming ? 'Отмена' : 'Удалить')}</button>
                   </div>;
                 })}
                 {customPages > 1 && <div className="aac-form-actions">
-                  <Tile id="custom-prev" label="← Назад" onClick={() => setCustomPage((value) => Math.max(0, value - 1))} disabled={customPage === 0} />
-                  <Tile id="custom-next" label="Далее →" onClick={() => setCustomPage((value) => Math.min(customPages - 1, value + 1))} disabled={customPage >= customPages - 1} />
+                  <Tile id="custom-prev" label={t('← Назад')} disabled={savingPhrases || customPage === 0}
+                    onClick={() => { setPendingDeletion(null); setCustomPage(customPage - 1); }} />
+                  <Tile id="custom-next" label={t('Далее →')} disabled={savingPhrases || customPage >= customPages - 1}
+                    onClick={() => { setPendingDeletion(null); setCustomPage(customPage + 1); }} />
                 </div>}
               </div>
             </div>}
@@ -498,29 +761,32 @@ export default function Board({
         </>}
       </div>
 
-      {screen !== 'help' && screen !== 'exit' && <div className="aac-last" aria-live="polite">
+      {!standalone && shownScreen !== 'help' && shownScreen !== 'exit' && shownScreen !== 'mode' && <div className={`aac-last ${screen === 'settings' ? 'aac-last--settings' : ''}`} aria-live="polite">
         <span className="aac-last__icon" aria-hidden="true">❞</span>
         <div>
-          <span className="aac-last__caption">Последняя фраза</span>
-          <strong>{lastPhrase || 'Выберите фразу на экране'}</strong>
+          <span className="aac-last__caption">{t('Последняя фраза')}</span>
+          <strong>{lastPhrase ? (lastPhraseId.startsWith('custom:') ? lastPhrase : t(lastPhrase)) : t('Выберите фразу на экране')}</strong>
         </div>
-        {lastPhrase && <Tile id="repeat-last" label="Повторить" icon="↻" onClick={() => speak(lastPhrase)} />}
+        {lastPhrase && <Tile id="repeat-last" label={t('Повторить')} icon="↻" onClick={() => speak(lastPhrase, false, lastPhraseId.startsWith('custom:'))} />}
       </div>}
-      {screen !== 'help' && screen !== 'exit' && <nav className="aac-nav" aria-label="Основные действия">
-        {screen !== 'home' && <Tile id="nav-back" label="Назад" icon="←" onClick={navigateBack} />}
-        <Tile id="nav-home" label="Главная" icon="⌂" onClick={navigateHome} />
-        <Tile id="nav-categories" label="Все фразы" icon="▦" onClick={() => setScreen('categories')} />
-        <Tile id="nav-settings" label="Настройки" icon="⚙" onClick={() => setScreen('settings')} />
-        <Tile id="nav-pause" label="Пауза" icon="Ⅱ" onClick={() => { onPauseChange(true); setScreen('paused'); }} />
-        <Tile id="nav-exit" label="Выход" icon="⏻" onClick={() => setScreen('exit')} />
+      {standalone && shownScreen !== 'tutorial' && <nav className="aac-nav aac-tool-nav" aria-label={t('Основные действия')}>
+        {shownScreen === 'calibration' ? <Tile id="tool-back" label={t('Назад')} onClick={() => setScreen('settings')} /> :
+          shownScreen === 'profiles' ? <Tile id="tool-back" label={t('Назад')} onClick={backToTools} /> : null}
+        {shownScreen === 'tools' && <Tile id="tool-home" label={t('Главная')} onClick={navigateHome} />}
+        {workspace && toast}
+        <Tile id="tool-pause" label={t('Пауза')} icon="Ⅱ" onClick={() => onPauseChange(true)} />
       </nav>}
-      {(speechError || notificationStatus) && <div className={`aac-toast ${speechError ? 'aac-toast--error' : ''}`} role="status">
-        <div className="aac-toast__messages">
-          {speechError && <span>{speechError}</span>}
-          {notificationStatus && <span>{notificationStatus}</span>}
-        </div>
-        <button type="button" data-gaze-id="toast-close" onClick={() => { setSpeechError(''); setNotificationStatus(''); }} aria-label="Закрыть сообщение">×</button>
-      </div>}
+      {!standalone && shownScreen !== 'help' && shownScreen !== 'exit' && shownScreen !== 'mode' && <nav className="aac-nav" aria-label={t('Основные действия')}>
+        {screen !== 'home' && <Tile id="nav-back" label={t('Назад')} icon="←" onClick={navigateBack} />}
+        <Tile id="nav-home" label={t('Главная')} icon="⌂" onClick={navigateHome} />
+        <Tile id="nav-tools" label={t('Инструменты')} icon="⊞" onClick={backToTools} />
+        <Tile id="nav-categories" label={t('Все фразы')} icon="▦" onClick={() => setScreen('categories')} />
+        <Tile id="nav-settings" label={t('Настройки')} icon="⚙" onClick={() => setScreen('settings')} />
+        <Tile id="nav-pause" label={t('Пауза')} icon="Ⅱ" onClick={() => onPauseChange(true)} />
+        <Tile id="nav-exit" label={t('Выход')} icon="⏻" onClick={() => setScreen('exit')} />
+      </nav>}
+      {!workspace && toast}
     </main>
-  );
+    </div>
+  </>;
 }

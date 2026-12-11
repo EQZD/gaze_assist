@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { AppSettings } from '../electron/contracts';
+import type { AppSettings, CalibrationPattern, ProfileList, ProfileUpdate, SettingsPatch, TrackingAlgorithm } from '../electron/contracts';
+import type { AnalyticsReading } from '../electron/analyticsData';
 import { DEFAULT_SETTINGS } from '../electron/validation';
+import { gazeModes, recommendGazeMode, type GazeMode } from '../electron/gazeModes';
 import {
   CALIBRATION_VERSION, CalibrationSession, calibrationNeedsRepeat, calibrationPoseChanged, extractGazeSample, predictGaze,
   type CalibrationState, type ScreenPoint,
@@ -10,6 +12,7 @@ import { DiagnosticOverlay } from './tracking/DiagnosticOverlay';
 import { useFaceTracking } from './tracking/useFaceTracking';
 import { useGazeControl } from './useGazeControl';
 import Board from './ui/Board';
+import { locales, translate, translateFeedback } from './ui/locale';
 import './station.css';
 
 type Screen = 'splash' | 'camera' | 'calibration' | 'diagnostics' | 'board' | 'error';
@@ -18,8 +21,10 @@ const CALIBRATION_RETRY_SECONDS = 8;
 export default function App() {
   const camera = useFaceTracking();
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [profileList, setProfileList] = useState<ProfileList>({ activeId: 'default', profiles: [] });
   const [screen, setScreen] = useState<Screen>('splash');
   const [paused, setPaused] = useState(false);
+  const [suggestedMode, setSuggestedMode] = useState<GazeMode | null>(null);
   const [bootError, setBootError] = useState('');
   const [calibration, setCalibration] = useState<CalibrationState | null>(null);
   const [viewport, setViewport] = useState({ width: innerWidth, height: innerHeight });
@@ -27,6 +32,8 @@ export default function App() {
   const [saveError, setSaveError] = useState('');
   const [autoCalibration, setAutoCalibration] = useState(false);
   const [retrySeconds, setRetrySeconds] = useState(CALIBRATION_RETRY_SECONDS);
+  const [calibrationPattern, setCalibrationPattern] = useState<CalibrationPattern>('five');
+  const [testAlgorithm, setTestAlgorithm] = useState<TrackingAlgorithm | null>(null);
   const session = useRef<CalibrationSession | null>(null);
   const { frame, startCamera, activeCameraId, cameraStatus, trackingStatus } = camera;
 
@@ -34,8 +41,9 @@ export default function App() {
     let mounted = true;
     const load = async () => {
       try {
-        const stored = await window.gaze.getSettings();
+        const { settings: stored, ...profiles } = await window.gaze.getProfiles();
         if (!mounted) return;
+        setProfileList(profiles);
         setSettings(stored);
         const calibrated = stored.calibration?.version === CALIBRATION_VERSION;
         setAutoCalibration(!calibrated);
@@ -75,9 +83,16 @@ export default function App() {
     ? extractGazeSample(frame.landmarks[0], frame.timestamp, frame.brightness, frame.imageAspectRatio) : null,
   [frame, staleFrame, cameraStatus, trackingStatus]);
   const poseChanged = !!(profile && sample && calibrationPoseChanged(profile, sample));
-  const usableProfile = (!differentSetup && !poseChanged && screen !== 'calibration') ? profile : null;
-  const { point, disarmSelection } = useGazeControl(sample, usableProfile, settings?.dwellMs ?? 1500, paused && screen === 'board');
+  const measuring = screen === 'calibration' && calibration?.phase !== 'failed';
+  const usableProfile = (!differentSetup && !poseChanged && !measuring) ? profile : null;
+  const dwellMs = settings?.dwellOverrideMs ?? gazeModes[settings?.gazeMode ?? 'medium'].dwellMs;
+  const { point, stability, observedAt, disarmSelection } = useGazeControl(sample, usableProfile, dwellMs, paused && screen === 'board', {
+    algorithm: testAlgorithm ?? settings?.trackingAlgorithm ?? 'standard', sensitivity: settings?.sensitivity ?? 1,
+  });
   const goodFrame = !!sample && !sample.blink && sample.confidence >= 0.58;
+  const frameReading: AnalyticsReading | null = !frame || staleFrame ? null :
+    observedAt === frame.timestamp || !sample ? { timestampMs: frame.timestamp, fps: frame.fps,
+      valid: point?.timestampMs === frame.timestamp && point.confidence >= 0.48, stability: point?.timestampMs === frame.timestamp ? stability : null } : null;
 
   let status = 'Камера выключена';
   if (cameraStatus === 'requesting') status = 'Подключение камеры';
@@ -93,29 +108,36 @@ export default function App() {
     else if (!goodFrame) status = 'Глаза плохо видны';
     else if (differentSetup) status = 'Требуется повторная калибровка';
     else if (poseChanged) status = 'Изменилось положение головы';
+    else if (!profile && screen === 'board') status = 'Требуется калибровка';
     else status = 'Лицо и глаза видны';
   }
-  const beginCalibration = useCallback(() => {
+  const beginCalibration = useCallback((pattern: CalibrationPattern = 'five') => {
     if (cameraStatus !== 'active') { setScreen('camera'); return; }
     setAutoCalibration(false);
-    session.current = new CalibrationSession(cameraKey, viewport.width, viewport.height);
+    setCalibrationPattern(pattern);
+    session.current = new CalibrationSession(cameraKey, viewport.width, viewport.height, { pattern, previous: profile ?? undefined });
     setCalibration(session.current.getState());
     setSaveError('');
     setScreen('calibration');
-  }, [cameraKey, cameraStatus, viewport]);
+  }, [cameraKey, cameraStatus, viewport, profile]);
 
   useEffect(() => {
     if (screen !== 'camera' || !autoCalibration || !goodFrame) return;
-    const timer = window.setTimeout(beginCalibration, 2500);
+    const timer = window.setTimeout(() => beginCalibration(), 2500);
     return () => clearTimeout(timer);
   }, [screen, autoCalibration, goodFrame, beginCalibration]);
 
-  // Give the user time to return to their usual position before starting a new measurement.
+  // A changed window or camera leaves the tools usable by mouse and keyboard.
+  // A sustained change in pose can still offer automatic recovery in the current setup.
   useEffect(() => {
-    if (screen !== 'board' || (!differentSetup && !poseChanged)) return;
+    if (screen !== 'board' || differentSetup || !poseChanged) return;
     const timer = window.setTimeout(() => { setAutoCalibration(true); setScreen('camera'); }, 2600);
     return () => clearTimeout(timer);
   }, [differentSetup, poseChanged, screen]);
+
+  useEffect(() => {
+    if (screen !== 'board') setTestAlgorithm(null);
+  }, [screen]);
 
   useEffect(() => {
     if (screen !== 'calibration' || calibration?.phase !== 'failed') return;
@@ -148,6 +170,7 @@ export default function App() {
       const updated = await window.gaze.saveCalibration(profileToSave);
       disarmSelection(lastFixation);
       setSettings(updated);
+      setSuggestedMode(recommendGazeMode(profileToSave.validationError));
       setSaveError('');
       setScreen('board');
     } catch {
@@ -172,47 +195,72 @@ export default function App() {
     session.current = null;
     setScreen('board');
   };
-  const saveSettings = async (patch: Partial<AppSettings>) => {
+  const saveSettings = async (patch: SettingsPatch) => {
     setSettings(await window.gaze.saveSettings(patch));
   };
+  const updateProfile = ({ settings: stored, ...next }: ProfileUpdate) => {
+    if (next.activeId !== profileList.activeId) {
+      disarmSelection();
+      setSuggestedMode(null);
+      setPaused(false);
+      setTestAlgorithm(null);
+    }
+    setSettings(stored);
+    setProfileList(next);
+  };
+  const language = settings?.language ?? 'RU';
+  const t = (text: string, ...values: (string | number)[]) => translate(language, text, ...values);
+  useEffect(() => { document.documentElement.lang = locales[language]; }, [language]);
+  const theme = settings?.theme ?? 'light';
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
   const preview = screen === 'camera' || screen === 'diagnostics';
   const diagnostics = screen === 'diagnostics';
   const screenButton = (id: string, label: string, action: () => void, disabled = false, primary = false) =>
-    <button type="button" data-gaze-id={id} disabled={disabled} className={primary ? 'station-button primary' : 'station-button'} onClick={action}>{label}</button>;
+    <button type="button" data-gaze-id={id} disabled={disabled} className={primary ? 'station-button primary' : 'station-button'} onClick={action}>{t(label)}</button>;
 
   return <>
     {settings && <div hidden={screen !== 'board'}>
-      <Board settings={settings} onSaveSettings={saveSettings} onSettingsUpdated={setSettings}
+      <Board key={profileList.activeId} settings={settings} onSaveSettings={saveSettings} onSettingsUpdated={setSettings}
+        profileList={profileList} onProfileUpdate={updateProfile}
+        onHistoryChange={(phraseHistory) => setSettings((saved) => saved && { ...saved, phraseHistory })}
+        onLearningUpdated={(patch) => setSettings((saved) => saved && { ...saved, ...patch })}
+        suggestedMode={suggestedMode} onModeConfirmed={() => setSuggestedMode(null)}
         onRecalibrate={beginCalibration} onDiagnostics={() => setScreen('diagnostics')} onCameraCheck={() => setScreen('camera')}
-        trackingReady={!!point && !paused} cameraLabel={status} cameras={camera.cameras} gazePaused={paused} onPauseChange={setPaused} />
+        canQuickCalibrate={!!profile && !differentSetup && cameraStatus === 'active'}
+        trackingReady={screen === 'board' && !!usableProfile && goodFrame && !paused} cameraLabel={t(status)}
+        testTrackingReady={screen === 'board' && !!usableProfile && !!frame && !staleFrame && !paused && cameraStatus === 'active' && trackingStatus === 'ready'}
+        dwellMs={dwellMs} frameReading={frameReading} onSetTestAlgorithm={setTestAlgorithm}
+        cameras={camera.cameras} gazePaused={paused} onPauseChange={setPaused} />
     </div>}
     <section className={preview ? 'station' : 'station station-offstage'} aria-hidden={!preview} inert={!preview}>
-      <header className="station-bar"><span className="station-brand"><i aria-hidden="true">◉</i> Gaze Assistant</span><span>Настройка взгляда</span></header>
+      <header className="station-bar"><span className="station-brand"><i aria-hidden="true">◉</i> Gaze Assistant</span><span>{t('Настройка взгляда')}</span></header>
       <main className="station-content">
         <div className="station-copy">
-          <p className="station-kicker">Управление взглядом</p>
-          <h1>{diagnostics ? 'Диагностика' : 'Проверка камеры'}</h1>
-          <p className="station-lead">{diagnostics ? 'Показатели текущего видеопотока обновляются на этом устройстве.' : 'Расположитесь напротив камеры. Лицо и оба глаза должны быть видны в окне справа.'}</p>
-          <div className={'station-status' + (goodFrame ? ' ok' : '')} role="status"><i />{status}</div>
-          {autoCalibration && !diagnostics && <p className="station-note">Когда лицо будет хорошо видно, калибровка начнётся автоматически.</p>}
-          {(camera.error || differentSetup || poseChanged) && <p className="station-note">{camera.error ?? 'Для точного выбора пройдите калибровку в текущем положении.'}</p>}
+          <p className="station-kicker">{t('Управление взглядом')}</p>
+          <h1>{t(diagnostics ? 'Диагностика' : 'Проверка камеры')}</h1>
+          <p className="station-lead">{t(diagnostics ? 'Показатели текущего видеопотока обновляются на этом устройстве.' : 'Расположитесь напротив камеры. Лицо и оба глаза должны быть видны в окне справа.')}</p>
+          <div className={'station-status' + (goodFrame ? ' ok' : '')} role="status"><i />{t(status)}</div>
+          {autoCalibration && !diagnostics && <p className="station-note">{t('Когда лицо будет хорошо видно, калибровка начнётся автоматически.')}</p>}
+          {(camera.error || differentSetup || poseChanged) && <p className="station-note">{translateFeedback(language, camera.error ?? 'Для точного выбора пройдите калибровку в текущем положении.')}</p>}
           {diagnostics && <dl className="readings">
-            <div><dt>Частота</dt><dd>{frame && !staleFrame ? frame.fps.toFixed(1) : '—'} FPS</dd></div>
-            <div><dt>Лиц в кадре</dt><dd>{frame && !staleFrame ? frame.faceCount : '—'}</dd></div>
-            <div><dt>Яркость</dt><dd>{frame && !staleFrame ? Math.round(frame.brightness * 100) + '%' : '—'}</dd></div>
-            <div><dt>Достоверность</dt><dd>{sample ? Math.round(sample.confidence * 100) + '%' : '—'}</dd></div>
-            <div><dt>Поворот головы X / Y</dt><dd>{sample ? sample.headX.toFixed(2) + ' / ' + sample.headY.toFixed(2) : '—'}</dd></div>
-            <div><dt>Модель</dt><dd>{trackingStatus === 'ready' ? 'Готова' : trackingStatus === 'error' ? 'Ошибка' : 'Загрузка'}</dd></div>
+            <div><dt>{t('Частота')}</dt><dd>{frame && !staleFrame ? frame.fps.toFixed(1) : '—'} FPS</dd></div>
+            <div><dt>{t('Лиц в кадре')}</dt><dd>{frame && !staleFrame ? frame.faceCount : '—'}</dd></div>
+            <div><dt>{t('Яркость')}</dt><dd>{frame && !staleFrame ? Math.round(frame.brightness * 100) + '%' : '—'}</dd></div>
+            <div><dt>{t('Достоверность')}</dt><dd>{sample ? Math.round(sample.confidence * 100) + '%' : '—'}</dd></div>
+            <div><dt>{t('Стабильность взгляда')}</dt><dd>{stability === null ? '—' : Math.round(stability * 100) + '%'}</dd></div>
+            <div><dt>{t('Поворот головы X / Y')}</dt><dd>{sample ? sample.headX.toFixed(2) + ' / ' + sample.headY.toFixed(2) : '—'}</dd></div>
+            <div><dt>{t('Модель')}</dt><dd>{t(trackingStatus === 'ready' ? 'Готова' : trackingStatus === 'error' ? 'Ошибка' : 'Загрузка')}</dd></div>
           </dl>}
         </div>
         <div className="station-preview">
-          <video ref={camera.videoRef} autoPlay muted playsInline aria-label="Зеркальное изображение с камеры" />
+          <video ref={camera.videoRef} autoPlay muted playsInline aria-label={t('Зеркальное изображение с камеры')} />
           {preview && <DiagnosticOverlay frame={staleFrame ? null : frame} videoRef={camera.videoRef} />}
-          {cameraStatus !== 'active' && <div className="camera-placeholder"><span aria-hidden="true">◉</span><strong>Нет изображения</strong></div>}
-          {preview && <span className="preview-caption">Предпросмотр камеры</span>}
+          {cameraStatus !== 'active' && <div className="camera-placeholder"><span aria-hidden="true">◉</span><strong>{t('Нет изображения')}</strong></div>}
+          {preview && <span className="preview-caption">{t('Предпросмотр камеры')}</span>}
         </div>
         <div className="station-actions">
-          {screenButton('station-calibrate', 'Калибровка', beginCalibration, cameraStatus !== 'active' || trackingStatus !== 'ready', true)}
+          {screenButton('station-calibrate', 'Калибровка', () => beginCalibration(), cameraStatus !== 'active' || trackingStatus !== 'ready', true)}
+          {profile && !differentSetup && screenButton('station-calibrate-quick', 'Быстрая калибровка', () => beginCalibration('quick'), cameraStatus !== 'active' || trackingStatus !== 'ready')}
           {screenButton('station-board', 'К общению', openBoard)}
           {screenButton('station-camera-retry', 'Подключить заново', () => void camera.retry(), cameraStatus === 'requesting')}
           {cameraStatus === 'active' && screenButton('station-camera-stop', 'Остановить камеру', camera.stopCamera)}
@@ -220,21 +268,21 @@ export default function App() {
         </div>
       </main>
     </section>
-    {screen === 'splash' && <main className="center-screen"><h1>Gaze Assistant</h1><p role="status">Загрузка настроек…</p></main>}
-    {screen === 'error' && <main className="center-screen"><h1>Ошибка запуска</h1><p role="alert">{bootError}</p>{screenButton('error-board', 'К общению', openBoard)}</main>}
+    {screen === 'splash' && <main className="center-screen"><h1>Gaze Assistant</h1><p role="status">{t('Загрузка настроек…')}</p></main>}
+    {screen === 'error' && <main className="center-screen"><h1>{t('Ошибка запуска')}</h1><p role="alert">{t(bootError)}</p>{screenButton('error-board', 'К общению', openBoard)}</main>}
     {screen === 'calibration' && calibration && <main className="calibration-screen">
-      <div className="calibration-info"><span className="station-kicker">Настройка взгляда</span>
-        <h1>{calibration.phase === 'validating' ? 'Проверка точности' : 'Калибровка'}</h1>
-        <p aria-live="polite">{saveError || (!goodFrame && calibration.target ? status : calibration.message)}</p>
-        {calibration.target && <small>Точка {calibration.targetIndex + 1} из {calibration.phase === 'validating' ? 2 : 5}</small>}
-        {calibration.phase === 'failed' && <small>Автоповтор через {retrySeconds} с</small>}
+      <div className="calibration-info"><span className="station-kicker">{t('Настройка взгляда')}</span>
+        <h1>{t(calibration.phase === 'validating' ? 'Проверка точности' : 'Калибровка')}</h1>
+        <p aria-live="polite">{translateFeedback(language, saveError || (!goodFrame && calibration.target ? status : calibration.message))}</p>
+        {calibration.target && <small>{t('Точка {0} из {1}', calibration.targetIndex + 1, calibration.targetCount)}</small>}
+        {calibration.phase === 'failed' && <small>{t('Автоповтор через {0} с', retrySeconds)}</small>}
       </div>
-      {calibration.target && <div className="calibration-dot" aria-label="Точка фиксации" style={{
+      {calibration.target && <div className="calibration-dot" aria-label={t('Точка фиксации')} style={{
         left: calibration.target.x * 100 + '%', top: calibration.target.y * 100 + '%', '--progress': calibration.progress,
       } as CSSProperties}><i /></div>}
       <div className="calibration-actions">
         {saveError && calibration.profile && screenButton('cal-save', 'Повторить сохранение', () => void saveProfile(calibration.profile!, null), saving, true)}
-        {calibration.phase === 'failed' && screenButton('cal-retry', 'Начать заново', beginCalibration, false, true)}
+        {calibration.phase === 'failed' && screenButton('cal-retry', 'Начать заново', () => beginCalibration(calibrationPattern === 'quick' ? 'five' : calibrationPattern), false, true)}
         {screenButton('cal-cancel', 'К общению', openBoard, saving)}
       </div>
     </main>}
