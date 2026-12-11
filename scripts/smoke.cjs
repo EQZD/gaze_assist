@@ -1,10 +1,11 @@
-// Isolated end-to-end smoke check. Run `node scripts/smoke.cjs --production` or `--dev`.
+// Isolated end-to-end smoke check. Add --aac-check to --production or --dev for the AAC suite.
 // The Chromium fake camera keeps this check away from the user's real webcam.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { checkAac, probeLocalSpeech } = require('./check-aac.cjs');
 
 const root = path.resolve(__dirname, '..');
 const outputRoot = path.join(root, '.smoke');
@@ -22,7 +23,10 @@ const expectedFacesArgument = process.argv.find((argument) => argument.startsWit
   || (expectedFacesIndex >= 0 ? process.argv[expectedFacesIndex + 1] : undefined);
 const expectedFaces = expectedFacesArgument === undefined ? null : Number(expectedFacesArgument);
 const gazeCheck = process.argv.includes('--gaze-check');
-const trackingOnly = gazeCheck || process.argv.includes('--tracking-only');
+const aacCheck = process.argv.includes('--aac-check');
+const universityCheck = process.argv.includes('--university-check');
+const universityOnly = process.argv.includes('--university-only');
+const trackingOnly = gazeCheck || universityOnly || process.argv.includes('--tracking-only');
 const runPath = path.join(outputRoot, `run-${new Date().toISOString().replace(/[:.]/g, '-')}`);
 const userData = path.join(runPath, 'userData');
 const snapshots = path.join(runPath, 'screenshots');
@@ -70,6 +74,7 @@ class DevTools {
     this.nextId = 1;
     this.pending = new Map();
     this.errors = [];
+    this.blockedTelemetry = 0;
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(event.data);
       if (message.id) {
@@ -81,8 +86,11 @@ class DevTools {
       } else if (message.method === 'Runtime.exceptionThrown') {
         this.errors.push(message.params.exceptionDetails.text);
       } else if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
-        const entry = message.params.entry.text;
-        if (!entry.startsWith('INFO: Created TensorFlow Lite XNNPACK delegate for CPU.')) this.errors.push(entry);
+        const { text, url } = message.params.entry;
+        const telemetry = 'https://odml.pa.googleapis.com/v1/log';
+        if ((url === telemetry || text.includes(telemetry)) && /Content Security Policy|ERR_BLOCKED_BY_CLIENT/u.test(text)) {
+          this.blockedTelemetry += 1;
+        } else if (!text.startsWith('INFO: Created TensorFlow Lite XNNPACK delegate for CPU.')) this.errors.push(text);
       }
     });
   }
@@ -139,7 +147,20 @@ async function connectDevTools(webSocketDebuggerUrl) {
   return client;
 }
 
-async function click(client, id) {
+async function click(client, id, mouse = false) {
+  if (mouse) {
+    const center = await client.evaluate(`(() => {
+      const button = document.querySelector('[data-gaze-id=${JSON.stringify(id)}]');
+      if (!button || button.disabled || !button.getClientRects().length) return null;
+      const bounds = button.getBoundingClientRect();
+      return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+    })()`);
+    assert.ok(center, `button ${id} was unavailable`);
+    await client.call('Input.dispatchMouseEvent', { ...center, type: 'mousePressed', button: 'left', clickCount: 1 });
+    await client.call('Input.dispatchMouseEvent', { ...center, type: 'mouseReleased', button: 'left', clickCount: 1 });
+    await delay(80);
+    return;
+  }
   const clicked = await client.evaluate(`(() => { const button = document.querySelector('[data-gaze-id=${JSON.stringify(id)}]'); if (!button || button.disabled) return false; button.click(); return true; })()`);
   assert.equal(clicked, true, `button ${id} was unavailable`);
   await delay(80);
@@ -147,6 +168,171 @@ async function click(client, id) {
 
 async function visibleText(client) {
   return client.evaluate('document.body.innerText');
+}
+
+const visibleButton = (id) => `Boolean(document.querySelector('[data-gaze-id=${JSON.stringify(id)}]')?.getClientRects().length)`;
+
+async function finishTutorial(client) {
+  await waitFor(() => client.evaluate(`${visibleButton('tutorial-done')} || ${visibleButton('home-help')}`), 'tutorial or communication board');
+  if (await client.evaluate(visibleButton('tutorial-done'))) {
+    await click(client, 'tutorial-practice', true);
+    assert.match(await visibleText(client), /Выбор сработал/u);
+    await client.screenshot('tutorial');
+    await click(client, 'tutorial-done', true);
+    await waitFor(() => client.evaluate('window.gaze.getSettings().then((settings) => settings.tutorialSeen)'), 'tutorial completion is persisted');
+  }
+}
+
+async function checkUniversity(client) {
+  await client.evaluate('window.testFixation.missFirstCheck = false');
+  const ipc = (method, ...args) => client.evaluate(`window.gaze.${method}(...${JSON.stringify(args)})`);
+  const fixtureTarget = (id) => client.evaluate(`window.testFixation.target = ${JSON.stringify(id)}`);
+  const show = (id, timeoutMs) => waitFor(() => client.evaluate(visibleButton(id)), `visible ${id}`, timeoutMs);
+  const layout = async (name) => {
+    const inaccessible = await client.evaluate(`Array.from(document.querySelectorAll('button[data-gaze-id]:enabled')).filter((b) => {
+      if (!b.getClientRects().length || getComputedStyle(b).visibility !== 'visible') return false;
+      const r = b.getBoundingClientRect();
+      return r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1 ||
+        !b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }).map((b) => b.dataset.gazeId)`);
+    assert.deepEqual(inaccessible, [], `${name} inaccessible buttons`);
+    await client.screenshot(name);
+  };
+  await client.evaluate('window.testFixation.condition = "no-face"');
+  await client.call('Emulation.setDeviceMetricsOverride', { width: 820, height: 520, deviceScaleFactor: 1, mobile: false });
+  await click(client, 'nav-tools', true);
+  await click(client, 'tool-keyboard', true);
+  await layout('keyboard-direct-compact');
+  await click(client, 'keyboard-char-1055', true);
+  await click(client, 'keyboard-char-1056', true);
+  await click(client, 'keyboard-prediction-0', true);
+  const keyboardText = await client.evaluate('document.querySelector(".gaze-keyboard textarea").value');
+  assert.match(keyboardText, /^пр.+ $/u);
+  await click(client, 'keyboard-speak', true);
+  await waitFor(async () => (await ipc('getSettings')).wordHistory.includes(keyboardText.trim()), 'keyboard word history saved');
+  await click(client, 'tool-pause', true);
+  await click(client, 'resume-gaze', true);
+  assert.equal(await client.evaluate('document.querySelector(".gaze-keyboard textarea").value'), keyboardText);
+  await click(client, 'keyboard-clear', true);
+  assert.equal(await client.evaluate('document.querySelector(".gaze-keyboard textarea").value'), keyboardText);
+  await click(client, 'keyboard-clear', true);
+  assert.equal(await client.evaluate('document.querySelector(".gaze-keyboard textarea").value'), '');
+  await click(client, 'keyboard-back', true);
+  await click(client, 'tool-medical', true);
+  await click(client, 'medical-location-head', true);
+  await click(client, 'medical-severity-severe', true);
+  await click(client, 'medical-request-doctor', true);
+  const message = await client.evaluate('document.querySelector(".medical-review strong").textContent');
+  assert.match(message, /голов/iu);
+  assert.match(message, /врач/iu);
+  await click(client, 'medical-speak', true);
+  await layout('medical-compact');
+  await click(client, 'medical-back', true);
+  await click(client, 'tool-home', true);
+  await click(client, 'nav-settings', true);
+  await click(client, 'theme-toggle', true);
+  await waitFor(() => client.evaluate('document.documentElement.dataset.theme === "dark"'), 'dark theme applied');
+  await click(client, 'change-mode', true);
+  await click(client, 'mode-low', true);
+  await click(client, 'nav-tools', true);
+  await click(client, 'tool-keyboard', true);
+  await click(client, 'keyboard-group-0', true);
+  assert.equal(await client.evaluate('document.querySelectorAll(".keyboard-grid--low button").length'), 7);
+  await layout('keyboard-large-dark-compact');
+  await click(client, 'keyboard-back', true);
+  await click(client, 'keyboard-back', true);
+  await click(client, 'tool-profiles', true);
+  await click(client, 'profile-create', true);
+  await show('tutorial-done');
+  assert.deepEqual((await ipc('getSettings')).wordHistory, []);
+  assert.equal((await ipc('getSettings')).calibration, null);
+  const newProfile = (await ipc('getProfiles')).activeId;
+  await finishTutorial(client);
+  await click(client, 'nav-tools', true);
+  await click(client, 'tool-profiles', true);
+  await click(client, 'profile-switch-default', true);
+  await show('home-help');
+  assert.equal((await ipc('getSettings')).gazeMode, 'low');
+  assert.equal((await ipc('getSettings')).theme, 'dark');
+  assert.ok((await ipc('getSettings')).wordHistory.includes(keyboardText.trim()));
+  await click(client, 'nav-tools', true);
+  await click(client, 'tool-profiles', true);
+  await click(client, `profile-delete-${newProfile}`, true);
+  await click(client, `profile-confirm-${newProfile}`, true);
+  await waitFor(async () => (await ipc('getProfiles')).profiles.length === 1, 'profile deletion');
+  await click(client, 'tool-back', true);
+  await click(client, 'tool-home', true);
+  await click(client, 'nav-settings', true);
+  await click(client, 'change-mode', true);
+  await click(client, 'mode-high', true);
+  await client.call('Emulation.clearDeviceMetricsOverride');
+  await fixtureTarget('calibration');
+  await client.evaluate('window.testFixation.condition = "normal"');
+  await click(client, 'nav-settings', true);
+  await click(client, 'settings-tab-tracking', true);
+  await click(client, 'recalibrate', true);
+  await client.evaluate('window.testFixation.points = []');
+  await click(client, 'calibration-nine', true);
+  await show('mode-high', 120_000);
+  assert.equal((await client.evaluate('window.testFixation.points')).length, 11, 'nine measurement targets and two checks');
+  await click(client, 'mode-high', true);
+  await click(client, 'nav-settings', true);
+  await click(client, 'settings-tab-tracking', true);
+  await click(client, 'recalibrate', true);
+  await client.evaluate('window.testFixation.points = []');
+  await click(client, 'calibration-quick', true);
+  await show('mode-high', 60_000);
+  assert.equal((await client.evaluate('window.testFixation.points')).length, 3, 'quick correction target and two checks');
+  await click(client, 'mode-high', true);
+  await click(client, 'nav-tools', true);
+  await click(client, 'tool-keyboard', true);
+  await fixtureTarget('keyboard-char-1055');
+  await waitFor(() => client.evaluate('document.querySelector(".gaze-keyboard textarea")?.value === "п"'), 'keyboard letter chosen by dwell');
+  await delay(1500);
+  assert.equal(await client.evaluate('document.querySelector(".gaze-keyboard textarea").value'), 'п', 'held gaze repeated a keyboard letter');
+  await fixtureTarget('keyboard-char-1056');
+  await waitFor(() => client.evaluate('document.querySelector(".gaze-keyboard textarea")?.value === "пр"'), 'next letter chosen by dwell');
+  await fixtureTarget('calibration');
+  await click(client, 'keyboard-back', true);
+  await click(client, 'tool-analytics', true);
+  await show('analytics-start');
+  for (const startId of ['analytics-start', 'analytics-next']) {
+    await waitFor(() => client.evaluate(`document.querySelector('[data-gaze-id=${JSON.stringify(startId)}]')?.disabled === false`), `ready ${startId}`);
+    await click(client, startId, true);
+    let previousTarget = '';
+    for (let index = 0; index < 8; index++) {
+      const target = await waitFor(async () => {
+        const id = await client.evaluate('document.querySelector(".analytics-target--active")?.dataset.gazeId');
+        return id && id !== previousTarget && id;
+      }, `highlight ${index + 1}`);
+      if (index === 0) {
+        await click(client, target, true);
+        assert.equal(await client.evaluate('document.querySelector(".analytics-target--active")?.dataset.gazeId'), target,
+          'mouse selection must not contribute to gaze results');
+        await layout(`analytics-${startId}-trial`);
+      }
+      await fixtureTarget(target);
+      previousTarget = target;
+    }
+    await waitFor(() => client.evaluate('!document.querySelector(".analytics-target--active")'), 'recorded run ends');
+    await fixtureTarget('calibration');
+  }
+  const analytics = await waitFor(async () => {
+    const values = (await ipc('getSettings')).analytics;
+    return values.length === 2 && values;
+  }, 'paired results persisted');
+  assert.notEqual(analytics[0].algorithm, analytics[1].algorithm);
+  assert.deepEqual(analytics[0].targetSequence, analytics[1].targetSequence);
+  assert.deepEqual(analytics[0].configuration, analytics[1].configuration);
+  for (const run of analytics) {
+    assert.ok(run.readings.some(({ valid, fps }) => valid && fps > 0));
+    assert.ok(run.attempts.every(({ missed, elapsedMs }) => !missed && elapsedMs >= run.configuration.dwellMs - 80));
+  }
+  await layout('analytics-comparison');
+  await client.call('Page.reload');
+  await show('home-help');
+  assert.deepEqual((await ipc('getSettings')).analytics, analytics);
+  process.stdout.write('PASS: keyboard input and learning, compact targets, medical message, tutorial, theme and profiles, 9-point and quick calibration, paired gaze results with live frame readings and restart persistence\n');
 }
 
 // Run only in the test renderer. Keep the live MediaPipe worker and its frame timings.
@@ -241,6 +427,11 @@ async function checkGazeIntegration(client) {
     'the missed check repeats in place', 45_000);
   assert.equal(await client.evaluate('document.querySelector(".calibration-dot").style.left'), '25%');
   await client.evaluate('window.testFixation.missFirstCheck = false');
+  await waitFor(() => client.evaluate('document.querySelector("[data-gaze-id=mode-high]")?.getClientRects().length'),
+    'calibration presents a gaze mode recommendation', 45_000);
+  assert.match(await client.evaluate('document.querySelector("[data-gaze-id=mode-high]").innerText'), /Рекомендуется/u);
+  await click(client, 'mode-high');
+  await client.evaluate('window.testFixation.clicks = []');
   await waitFor(() => client.evaluate('document.querySelector("[data-gaze-id=home-phrase-0]")?.getClientRects().length'),
     'calibration completed and communication board opened', 45_000);
   const fitted = await client.evaluate('window.gaze.getSettings().then((settings) => settings.calibration)');
@@ -248,6 +439,7 @@ async function checkGazeIntegration(client) {
   assert.equal(fitted.version, 2);
   assert.ok(fitted.validationError <= 0.085, `holdout error: ${fitted.validationError}`);
   assert.equal((await client.evaluate('window.testFixation.points')).length, 7, 'expected five measurements and two holdouts');
+  const localVoices = aacCheck ? await probeLocalSpeech(client) : 0;
   await delay(1800);
   assert.deepEqual(await client.evaluate('window.testFixation.clicks'), [], 'calibration fixation activated a button on the board');
 
@@ -261,12 +453,25 @@ async function checkGazeIntegration(client) {
   await client.evaluate('window.testFixation.condition = "normal"');
   await waitFor(() => client.evaluate('window.testFixation.clicks.includes("home-phrase-0")'), 'gaze activates the phrase button');
   assert.equal(await client.evaluate('document.querySelector(".aac-last strong").textContent'), 'Да');
+  if (localVoices) {
+    assert.equal(await waitFor(() => client.evaluate('window.aacPlatformSpeech'), 'gaze triggers local platform speech'), 'end');
+    process.stdout.write('PASS: gaze selection triggers local Russian speech\n');
+  }
   await delay(1800);
   assert.deepEqual(await client.evaluate('window.testFixation.clicks'), ['home-phrase-0'], 'held gaze repeated the activation');
 
   await client.evaluate('window.testFixation.target = "home-phrase-1"');
   await waitFor(() => client.evaluate('window.testFixation.clicks.includes("home-phrase-1")'), 'gaze selects a different button');
   assert.equal(await client.evaluate('document.querySelector(".aac-last strong").textContent'), 'Нет');
+  if (aacCheck) {
+    await client.evaluate('window.testFixation.target = "nav-categories"');
+    await waitFor(() => client.evaluate('Boolean(document.querySelector(".aac-grid--categories"))'), 'gaze opens categories');
+    await client.evaluate('window.testFixation.target = "nav-pause"');
+    await waitFor(() => client.evaluate('Boolean(document.querySelector(".aac-shell--paused"))'), 'gaze pauses control');
+    await client.evaluate('window.testFixation.target = "resume-gaze"');
+    await waitFor(() => client.evaluate('Boolean(document.querySelector(".aac-grid--categories")?.getClientRects().length)'), 'gaze resumes at the same screen');
+    process.stdout.write('PASS: gaze navigation and pause/resume\n');
+  }
   await client.call('Page.reload');
   await waitFor(() => client.evaluate('document.querySelector("[data-gaze-id=home-phrase-0]")?.getClientRects().length'),
     'saved calibration opens the board on reload');
@@ -274,17 +479,31 @@ async function checkGazeIntegration(client) {
   process.stdout.write(`Gaze integration: 5 + 2 targets, targeted retry, automatic restart after failure, holdout error ${fitted.validationError.toFixed(4)}, face loss, blink, two dwell selections, no repeat, profile restored\n`);
 }
 
-async function inspectLayout(client) {
-  for (const [width, height] of [[1024, 600], [1366, 768]]) {
+async function prepareUniversityTracking(client) {
+  await client.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(${instrumentFixations})(); window.testFixation.missFirstCheck = false;`,
+  });
+  await client.call('Page.reload');
+  await client.call('Page.bringToFront');
+  await client.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await waitFor(() => client.evaluate(visibleButton('mode-high')), 'initial calibration for feature checks', 100_000);
+  await click(client, 'mode-high', true);
+  await finishTutorial(client);
+  await waitFor(() => client.evaluate(visibleButton('home-help')), 'board ready for feature checks');
+}
+
+async function inspectLayout(client, aacOnly = false) {
+  const sizes = aacOnly ? [[820, 520], [1024, 600], [1366, 768]] : [[1024, 600], [1366, 768]];
+  for (const [width, height] of sizes) {
     await client.call('Emulation.setDeviceMetricsOverride', {
       width, height, deviceScaleFactor: 1, mobile: false,
     });
-    for (const [screen, buttonId] of [['home', 'nav-home'], ['categories', 'nav-categories'],
-      ['phrases', 'category-0'],
+    const screens = [['home', 'nav-home'], ['categories', 'nav-categories'],
+      ['phrases', aacOnly ? 'category-5' : 'category-0'],
       ['settings-access', 'nav-settings'], ['settings-speech', 'settings-tab-speech'],
-      ['settings-telegram', 'settings-tab-telegram'], ['settings-phrases', 'settings-tab-phrases']]) {
-      if (screen === 'settings-access') await click(client, 'nav-home');
-      await click(client, buttonId);
+      ['settings-phrases', 'settings-tab-phrases']];
+    if (!aacOnly) screens.push(['settings-telegram', 'settings-tab-telegram']);
+    const checkScreen = async (screen) => {
       const layout = await client.evaluate(`(() => {
         const shell = document.querySelector('.aac-shell');
         const buttons = Array.from(shell.querySelectorAll('button[data-gaze-id]')).filter((button) =>
@@ -298,16 +517,45 @@ async function inspectLayout(client) {
           const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
           return !button.contains(top);
         }).map((button) => button.dataset.gazeId);
+        const clippedLabels = buttons.filter((button) => {
+          const label = button.querySelector('.aac-tile__copy');
+          if (!label) return false;
+          const bounds = button.getBoundingClientRect();
+          const text = label.getBoundingClientRect();
+          const brokenWord = button.matches('.aac-nav button') && !label.textContent.trim().includes(' ') &&
+            text.height > parseFloat(getComputedStyle(label).lineHeight) + 1;
+          return text.left < bounds.left - 1 || text.top < bounds.top - 1 ||
+            text.right > bounds.right + 1 || text.bottom > bounds.bottom + 1 || brokenWord;
+        }).map((button) => button.dataset.gazeId);
         const body = document.querySelector('.aac-settings-body');
-        return { viewport: [innerWidth, innerHeight], buttons: buttons.length, offscreen, clipped,
+        return { viewport: [innerWidth, innerHeight], buttons: buttons.length, offscreen, clipped, clippedLabels,
           documentScroll: document.documentElement.scrollHeight > innerHeight + 1,
           settingsScroll: Boolean(body && body.scrollHeight > body.clientHeight + 1) };
       })()`);
       process.stdout.write(`Layout ${screen} ${width}x${height}: ${JSON.stringify(layout)}\n`);
-      if (screen === 'home' || screen === 'categories' || screen === 'phrases') {
+      if (aacOnly || screen === 'home' || screen === 'categories' || screen === 'phrases') {
         assert.deepEqual(layout.offscreen, [], `${screen} gaze controls clipped at ${width}x${height}`);
         assert.deepEqual(layout.clipped, [], `${screen} gaze controls covered at ${width}x${height}`);
+        assert.deepEqual(layout.clippedLabels, [], `${screen} labels cropped at ${width}x${height}`);
         assert.equal(layout.documentScroll, false, `${screen} document scroll at ${width}x${height}`);
+        assert.equal(layout.settingsScroll, false, `${screen} settings scroll at ${width}x${height}`);
+      }
+    };
+    for (const [screen, buttonId] of screens) {
+      if (screen === 'settings-access') await click(client, 'nav-home');
+      await click(client, buttonId);
+      if (screen === 'settings-access') await click(client, 'settings-tab-access');
+      await checkScreen(screen);
+      if (aacOnly && screen === 'phrases') {
+        let page = 1;
+        while (await client.evaluate('document.querySelector("[data-gaze-id=phrases-next]")?.disabled === false')) {
+          await click(client, 'phrases-next');
+          page += 1;
+          assert.ok(page <= 16, 'unexpected AAC page count');
+          await checkScreen(`phrases-${page}`);
+        }
+        assert.ok(page >= 3, 'expected multiple pages including the long custom phrases');
+        if (width === 1024) await client.screenshot('aac-compact');
       }
     }
     await click(client, 'nav-home');
@@ -318,6 +566,8 @@ async function inspectLayout(client) {
 async function main() {
   assert.ok(mode === 'dev' || mode === 'production');
   assert.ok(expectedFaces === null || (Number.isInteger(expectedFaces) && expectedFaces >= 0 && expectedFaces <= 2));
+  if (universityCheck) assert.ok(gazeCheck && aacCheck, '--university-check requires both UI and gaze checks');
+  if (universityOnly) assert.ok(cameraFile && expectedFaces === 1, '--university-only requires --camera-file and --expected-faces 1');
   if (gazeCheck) assert.ok(cameraFile && expectedFaces === 1, '--gaze-check requires --camera-file and --expected-faces 1');
   if (cameraFile) {
     assert.ok(fs.existsSync(cameraFile), `virtual camera file missing: ${cameraFile}`);
@@ -383,7 +633,7 @@ async function main() {
     await click(client, 'station-diagnostics');
     await waitFor(async () => {
       const readings = await client.evaluate('Array.from(document.querySelectorAll(".readings dd")).map((node) => node.textContent)');
-      return readings?.[0] && !readings[0].startsWith('—') && readings[5] === 'Готова';
+      return readings?.[0] && !readings[0].startsWith('—') && readings.at(-1) === 'Готова';
     }, 'local MediaPipe inference', 60_000);
     if (expectedFaces !== null) {
       const observed = await waitFor(async () => {
@@ -406,13 +656,31 @@ async function main() {
       process.stdout.write(`Face fixture: ${JSON.stringify(observed)}\n`);
     }
     await client.screenshot('diagnostics');
+    if (aacCheck) {
+      await click(client, 'station-board', true);
+      await finishTutorial(client);
+      await waitFor(() => client.evaluate('Boolean(document.querySelector("[data-gaze-id=home-phrase-0]")?.getClientRects().length)'), 'AAC board');
+      await client.screenshot('aac-home');
+      await checkAac(client, { click, waitFor, inspectLayout, userData });
+      if (!gazeCheck) {
+        assert.deepEqual(client.errors, [], `renderer errors: ${client.errors.join(' | ')}`);
+        process.stdout.write(`Screenshots: ${snapshots}\n`);
+        return;
+      }
+    }
     if (trackingOnly) {
       if (gazeCheck) await checkGazeIntegration(client);
+      if (universityOnly) {
+        await prepareUniversityTracking(client);
+        await checkUniversity(client);
+      } else if (universityCheck) await checkUniversity(client);
+      if (client.blockedTelemetry) process.stdout.write(`Renderer blocked ${client.blockedTelemetry} MediaPipe telemetry log entries\n`);
       assert.deepEqual(client.errors, [], `renderer errors: ${client.errors.join(' | ')}`);
       process.stdout.write(`PASS: tracking checks\nScreenshots: ${snapshots}\n`);
       return;
     }
     await click(client, 'station-board');
+    await finishTutorial(client);
     await waitFor(() => client.evaluate('Boolean(document.querySelector(\'[data-gaze-id="home-help"]\'))'), 'communication board', 30_000);
     await client.screenshot('board');
     if (process.argv.includes('--layout-check')) await inspectLayout(client);
@@ -426,7 +694,7 @@ async function main() {
     await click(client, 'help-confirm');
     await waitFor(async () => (await visibleText(client)).includes('Telegram не настроен'), 'unconfigured Telegram result');
     await click(client, 'nav-settings');
-    await click(client, 'settings-tab-access');
+    await click(client, 'settings-tab-tracking');
     await click(client, 'diagnostics');
     await waitFor(async () => /FPS|кадр|лиц/i.test(await visibleText(client)), 'diagnostics');
     assert.deepEqual(client.errors, [], `renderer errors: ${client.errors.join(' | ')}`);
@@ -437,6 +705,7 @@ async function main() {
       try { await client.screenshot('failure'); } catch { /* Browser may have exited. */ }
     }
     process.stderr.write(`${error.stack || error}\n`);
+    if (client?.errors.length) process.stderr.write(`Renderer errors: ${client.errors.join(' | ')}\n`);
     process.stderr.write(`Electron log: ${electronLog.slice(-4_000)}\n`);
     process.exitCode = 1;
   } finally {

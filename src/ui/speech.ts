@@ -1,7 +1,19 @@
-export type SpeechPreferences = { voiceURI: string; rate: number; volume: number };
+import type { Language, SpeechSettings } from '../../electron/contracts';
+import { locales } from './locale';
 
 export function russianVoices(synthesis: SpeechSynthesis): SpeechSynthesisVoice[] {
-  return synthesis.getVoices().filter((voice) => /^ru(?:-|$)/i.test(voice.lang) && voice.localService === true);
+  return localVoices(synthesis, "RU");
+}
+
+export function localVoices(synthesis: SpeechSynthesis, language: Language): SpeechSynthesisVoice[] {
+  const locale = locales[language].toLowerCase();
+  const base = locale.split('-')[0];
+  return synthesis.getVoices().filter((voice) => voice.localService && voice.lang.toLowerCase().split('-')[0] === base)
+    .sort((a, b) => Number(b.lang.toLowerCase() === locale) - Number(a.lang.toLowerCase() === locale));
+}
+
+export function preferredVoice(voices: readonly SpeechSynthesisVoice[], voiceURI: string): SpeechSynthesisVoice | undefined {
+  return voices.find((voice) => voice.voiceURI === voiceURI) ?? voices[0];
 }
 
 export class SpeechService {
@@ -12,32 +24,40 @@ export class SpeechService {
     this.synthesis = synthesis;
   }
 
-  speak(text: string, preferences: SpeechPreferences, onError: (message: string) => void): boolean {
+  speak(text: string, preferences: SpeechSettings, onError: (message: string) => void, language: Language = "RU"): boolean {
     this.stop();
-    const voices = russianVoices(this.synthesis);
-    const voice = voices.find((candidate) => candidate.voiceURI === preferences.voiceURI) ?? voices[0];
+    const voice = preferredVoice(localVoices(this.synthesis, language), preferences.voiceURI);
     if (!voice) {
-      onError('Локальный русский голос не найден. Установите русский голосовой пакет Windows. Фраза показана на экране.');
+      onError(language === 'RU' ? 'Локальный русский голос не найден. Установите русский голосовой пакет Windows.' : 'Установите системный голос для выбранного языка.');
       return false;
     }
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'ru-RU';
+    utterance.lang = voice.lang;
     utterance.voice = voice;
     utterance.rate = preferences.rate;
     utterance.volume = preferences.volume;
     utterance.onerror = () => {
-      if (this.utterance === utterance) onError('Не удалось озвучить фразу. Она показана на экране.');
+      if (this.utterance !== utterance) return;
+      this.utterance = null;
+      onError('Не удалось озвучить фразу. Проверьте выбранный голос и настройки звука.');
     };
     utterance.onend = () => {
       if (this.utterance === utterance) this.utterance = null;
     };
     this.utterance = utterance;
-    this.synthesis.speak(utterance);
-    return true;
+    try {
+      this.synthesis.speak(utterance);
+      return true;
+    } catch {
+      this.utterance = null;
+      onError('Не удалось запустить озвучивание.');
+      return false;
+    }
   }
 
   stop(): void {
-    this.synthesis.cancel();
+    const wasSpeaking = this.utterance !== null;
     this.utterance = null;
+    if (wasSpeaking) this.synthesis.cancel();
   }
 }

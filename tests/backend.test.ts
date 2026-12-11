@@ -102,6 +102,47 @@ const fakeEncryption = {
   decryptString: (value: Buffer) => value.toString('utf8').replace(/^encrypted:/u, ''),
 };
 
+test('profiles migrate existing settings and isolate personal data across switches and restarts', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'gaze-profiles-'));
+  try {
+    const old = { ...DEFAULT_SETTINGS, gazeMode: 'low', language: 'KZ', cameraId: 'camera-1', customPhrases: ['Сәлем'],
+      speech: { voiceURI: 'kk-test', volume: 0.7, rate: 0.9 } };
+    await writeFile(path.join(directory, 'settings.json'), JSON.stringify({ version: 2, settings: old, telegramToken: '' }));
+    const store = new SettingsStore(directory, fakeEncryption);
+    await store.load();
+    const first = store.getProfiles();
+    assert.equal(first.activeId, 'default');
+    assert.deepEqual(first.settings.customPhrases, ['Сәлем']);
+    await Promise.all([store.rememberWords(['Сәлем']), store.rememberWords(['Рақмет']),
+      store.saveSettings({ sensitivity: 1.2, dwellOverrideMs: 2000, trackingAlgorithm: 'adaptive', theme: 'dark' })]);
+    const second = await store.createProfile('Second');
+    assert.notEqual(second.activeId, first.activeId);
+    assert.deepEqual(second.settings.wordHistory, []);
+    assert.deepEqual(second.settings.customPhrases, []);
+    assert.equal(second.settings.cameraId, 'camera-1');
+    assert.equal(second.settings.trackingAlgorithm, 'standard');
+    assert.equal(second.settings.dwellOverrideMs, null);
+    await store.saveSettings({ language: 'EN' });
+    const restored = await store.switchProfile(first.activeId);
+    assert.equal(restored.settings.language, 'KZ');
+    assert.equal(restored.settings.gazeMode, 'low');
+    assert.equal(restored.settings.sensitivity, 1.2);
+    assert.equal(restored.settings.dwellOverrideMs, 2000);
+    assert.equal(restored.settings.speech.voiceURI, 'kk-test');
+    assert.equal(restored.settings.theme, 'dark');
+    assert.deepEqual(restored.settings.wordHistory, ['сәлем', 'рақмет']);
+    const reopened = new SettingsStore(directory, fakeEncryption);
+    await reopened.load();
+    assert.equal(reopened.getProfiles().activeId, first.activeId);
+    assert.equal((await reopened.switchProfile(second.activeId)).settings.language, 'EN');
+    assert.equal((await reopened.deleteProfile(second.activeId)).activeId, first.activeId);
+    await assert.rejects(reopened.deleteProfile(first.activeId), /удалить профиль/u);
+    await assert.rejects(reopened.rememberWords(['a sentence']), /история слов/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('settings store persists and serializes concurrent updates', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'gaze-store-'));
   try {

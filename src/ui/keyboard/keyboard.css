@@ -1,0 +1,32 @@
+.gaze-keyboard { min-height: 0; height: 100%; width: 100%; display: flex; flex-direction: column; gap: 6px; color: #173e40; font-family: "Segoe UI", sans-serif; }
+.keyboard-heading { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+.keyboard-heading h1 { font-size: 22px; margin: 0; }
+.keyboard-heading span { color: #536c70; font-weight: 600; }
+.keyboard-heading .keyboard-key { margin-left: auto; max-width: 150px; }
+.gaze-keyboard textarea { box-sizing: border-box; width: 100%; height: clamp(62px, 15vh, 100px); min-height: 62px; flex: none; padding: 8px 12px; resize: none; border: 2px solid #9ebcb6; border-radius: 12px; background: #fff; color: #173e40; font: 600 clamp(17px, 2.7vh, 26px) "Segoe UI", sans-serif; }
+.keyboard-predictions, .keyboard-toolbar, .keyboard-actions { display: flex; gap: 6px; min-height: 43px; flex: none; }
+.keyboard-predictions .keyboard-key { flex: 1; min-width: 0; }
+.keyboard-toolbar .keyboard-key { flex: 1; }
+.keyboard-grid { min-height: 0; flex: 1; display: grid; gap: 7px; }
+.keyboard-grid--groups { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.keyboard-grid--groups.keyboard-grid--low { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.keyboard-grid--characters { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.keyboard-grid--characters.keyboard-grid--low { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.keyboard-grid--direct { grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
+.keyboard-key { --dwell: 0; min-width: 0; min-height: 0; border: 2px solid #b9d3ce; border-radius: 12px; background: #fffefb; color: #173e40; padding: 4px 8px; font: 750 clamp(16px, 2.5vh, 23px) "Segoe UI", sans-serif; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.keyboard-grid--groups .keyboard-key { font-size: clamp(18px, 3vh, 28px); letter-spacing: .08em; }
+.keyboard-grid--characters .keyboard-key { font-size: clamp(24px, 4.2vh, 40px); }
+.keyboard-key:hover, .keyboard-key.gaze-active { border-color: #0f8092; background-image: linear-gradient(to right, #64cbb49c calc(var(--dwell) * 100%), transparent 0); }
+.keyboard-key:focus-visible, .gaze-keyboard textarea:focus-visible { outline: 3px solid #0f8092; outline-offset: 1px; }
+.keyboard-key:disabled { opacity: .45; cursor: default; }
+.keyboard-key--selected, .keyboard-key--prediction { background-color: #e7f4ee; }
+.keyboard-key--speak { background-color: #146779; border-color: #146779; color: white; }
+.keyboard-key--danger { background-color: #f9e6df; border-color: #ba6554; }
+.keyboard-actions .keyboard-key { flex: 1; font-size: clamp(13px, 1.9vh, 18px); }
+@media (max-height: 560px) {
+  .gaze-keyboard { gap: 4px; }
+  .keyboard-heading { min-height: 34px; }
+  .keyboard-heading h1 { font-size: 18px; }
+  .keyboard-predictions, .keyboard-toolbar, .keyboard-actions { min-height: 38px; }
+  .keyboard-key { border-radius: 9px; }
+}

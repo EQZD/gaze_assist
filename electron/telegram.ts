@@ -22,16 +22,17 @@ export class TelegramNotifier {
     this.now = now;
   }
 
-  private async request(token: string, chatId: string, text: string, signal: AbortSignal) {
-    const response = await this.fetcher(`https://api.telegram.org/bot${token}/sendMessage`, {
+  private async request(token: string, chatId: string, text: string | null, signal: AbortSignal) {
+    const method = text === null ? 'getChat' : 'sendMessage';
+    const response = await this.fetcher(`https://api.telegram.org/bot${token}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text }),
+      body: JSON.stringify(text === null ? { chat_id: chatId } : { chat_id: chatId, text }),
       redirect: 'error',
       signal,
     });
     const payload = await response.json().catch(() => null) as {
-      ok?: boolean; result?: { message_id?: number }; parameters?: { retry_after?: number };
+      ok?: boolean; result?: { message_id?: number; id?: number }; parameters?: { retry_after?: number };
     } | null;
     return { response, payload };
   }
@@ -42,9 +43,7 @@ export class TelegramNotifier {
     if (!token || !settings.chatId) return { ok: false, message: 'Telegram не настроен. Укажите Bot Token и Chat ID.' };
     if (this.sending) return { ok: false, message: 'Сообщение уже отправляется.' };
 
-    const message = kind === 'test'
-      ? `Проверка Gaze Assistant${settings.recipientName ? ` для ${settings.recipientName}` : ''}.`
-      : settings.message;
+    const message = kind === 'test' ? null : settings.message;
     const elapsed = this.now() - this.lastSentAt;
     const delay = this.lastMessage === message ? 60_000 : 15_000;
     const waitMs = Math.max(delay - elapsed, 15_000 - (this.now() - this.lastAttemptAt), this.retryUntil - this.now());
@@ -71,6 +70,12 @@ export class TelegramNotifier {
         const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
         this.retryUntil = this.now() + retryAfterMs;
         return { ok: false, message: 'Telegram ограничил частоту сообщений. Повторите позже.', retryAfterMs };
+      }
+      if (message === null) {
+        const accessible = response.ok && payload?.ok === true && Number.isSafeInteger(payload.result?.id) &&
+          String(payload.result?.id) === settings.chatId;
+        return accessible ? { ok: true, message: 'Telegram и чат доступны.' }
+          : { ok: false, message: 'Telegram не подтвердил доступ к чату. Проверьте Bot Token и Chat ID.' };
       }
       const confirmed = payload?.ok === true && Number.isSafeInteger(payload.result?.message_id) &&
         Number(payload.result?.message_id) > 0;

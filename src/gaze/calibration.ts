@@ -9,6 +9,11 @@ export const CALIBRATION_TARGETS: ScreenPoint[] = [
   { x: 0.12, y: 0.88 },
   { x: 0.88, y: 0.88 },
 ];
+export const NINE_CALIBRATION_TARGETS: ScreenPoint[] = [
+  ...CALIBRATION_TARGETS,
+  { x: 0.5, y: 0.12 }, { x: 0.5, y: 0.88 },
+  { x: 0.12, y: 0.5 }, { x: 0.88, y: 0.5 },
+];
 export const VALIDATION_TARGETS: ScreenPoint[] = [
   { x: 0.25, y: 0.3 },
   { x: 0.75, y: 0.7 },
@@ -25,6 +30,7 @@ export interface CalibrationState {
   phase: CalibrationPhase;
   target: ScreenPoint | null;
   targetIndex: number;
+  targetCount: number;
   progress: number;
   message: string;
   profile: CalibrationProfile | null;
@@ -80,7 +86,7 @@ function solve(matrix: number[][], output: number[]): number[] | null {
 }
 
 function fitProfile(
-  samples: GazeSample[], cameraId: string, screenWidth: number, screenHeight: number,
+  samples: GazeSample[], targets: ScreenPoint[], cameraId: string, screenWidth: number, screenHeight: number,
 ): CalibrationProfile | null {
   const leftX = (samples[1].x + samples[3].x) / 2;
   const rightX = (samples[2].x + samples[4].x) / 2;
@@ -91,7 +97,7 @@ function fitProfile(
   const normal = Array.from({ length: 5 }, (_, row) => Array.from({ length: 5 }, (_, column) =>
     features.reduce((total, feature) => total + feature[row] * feature[column], 0) + (row === column && row < 4 ? 0.0001 : 0)));
   const fit = (axis: 'x' | 'y') => solve(normal, Array.from({ length: 5 }, (_, row) =>
-    features.reduce((total, feature, index) => total + feature[row] * CALIBRATION_TARGETS[index][axis], 0)));
+    features.reduce((total, feature, index) => total + feature[row] * targets[index][axis], 0)));
   const coefficientsX = fit('x');
   const coefficientsY = fit('y');
   if (!coefficientsX || !coefficientsY || [...coefficientsX, ...coefficientsY].some((value) => !Number.isFinite(value) || Math.abs(value) > 100)) return null;
@@ -134,15 +140,28 @@ export class CalibrationSession {
   private candidate: CalibrationProfile | null = null;
   private message = 'Смотрите на точку';
   private lastSampleTimestamp = -Infinity;
+  private targets: ScreenPoint[];
+  private pattern: 'five' | 'nine' | 'quick';
+  private previous: CalibrationProfile | null;
 
-  constructor(private cameraId: string, private screenWidth: number, private screenHeight: number) {}
+  constructor(private cameraId: string, private screenWidth: number, private screenHeight: number,
+    options: { pattern?: 'five' | 'nine' | 'quick'; previous?: CalibrationProfile } = {}) {
+    this.pattern = options.pattern ?? 'five';
+    this.targets = this.pattern === 'nine' ? NINE_CALIBRATION_TARGETS : this.pattern === 'quick' ? [CALIBRATION_TARGETS[0]] : CALIBRATION_TARGETS;
+    this.previous = options.previous ?? null;
+    if (this.pattern === 'quick' && (!this.previous || calibrationNeedsRepeat(this.previous, cameraId, screenWidth, screenHeight))) {
+      this.phase = 'failed';
+      this.message = 'Для быстрой коррекции нужна действующая калибровка этой камеры и экрана.';
+    }
+  }
 
   getState(): CalibrationState {
-    const targets = this.phase === 'calibrating' ? CALIBRATION_TARGETS : VALIDATION_TARGETS;
+    const targets = this.phase === 'calibrating' ? this.targets : VALIDATION_TARGETS;
     return {
       phase: this.phase,
       target: this.phase === 'complete' || this.phase === 'failed' ? null : targets[this.index],
       targetIndex: this.index,
+      targetCount: targets.length,
       progress: this.samples.length / SAMPLES_PER_TARGET,
       message: this.message,
       profile: this.phase === 'complete' ? this.candidate : null,
@@ -186,8 +205,22 @@ export class CalibrationSession {
     if (this.phase === 'calibrating') {
       this.calibrationSamples.push(fixation);
       this.index += 1;
-      if (this.index === CALIBRATION_TARGETS.length) {
-        this.candidate = fitProfile(this.calibrationSamples, this.cameraId, this.screenWidth, this.screenHeight);
+      if (this.index === this.targets.length) {
+        if (this.pattern === 'quick' && this.previous) {
+          const measured = predictGaze(fixation, this.previous);
+          const offsetX = this.targets[0].x - measured.x;
+          const offsetY = this.targets[0].y - measured.y;
+          this.candidate = {
+            ...this.previous,
+            coefficientsX: [...this.previous.coefficientsX.slice(0, 4), this.previous.coefficientsX[4] + offsetX] as CalibrationProfile['coefficientsX'],
+            coefficientsY: [...this.previous.coefficientsY.slice(0, 4), this.previous.coefficientsY[4] + offsetY] as CalibrationProfile['coefficientsY'],
+            baselineHeadX: fixation.headX, baselineHeadY: fixation.headY,
+            ...(fixation.faceCenterX !== undefined && fixation.faceCenterY !== undefined && fixation.faceScale !== undefined
+              ? { baselineFaceCenterX: fixation.faceCenterX, baselineFaceCenterY: fixation.faceCenterY, baselineFaceScale: fixation.faceScale } : {}),
+            createdAt: Date.now(), validationError: 0,
+          };
+          if ([...this.candidate.coefficientsX, ...this.candidate.coefficientsY].some((value) => !Number.isFinite(value) || Math.abs(value) >= 100)) this.candidate = null;
+        } else this.candidate = fitProfile(this.calibrationSamples, this.targets, this.cameraId, this.screenWidth, this.screenHeight);
         if (!this.candidate) {
           this.phase = 'failed';
           this.message = 'Недостаточно различаются направления взгляда. Повторите калибровку.';

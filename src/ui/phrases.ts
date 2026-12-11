@@ -1,10 +1,6 @@
-export type PhraseCategory = 'Основное' | 'Самочувствие' | 'Еда и напитки' | 'Комфорт' | 'Эмоции' | 'Общение' | 'Помощь';
+import { phrases, type Phrase, type PhraseCategory } from '../../electron/phraseCatalog';
 
-export type Phrase = {
-  text: string;
-  category: PhraseCategory;
-  icon: string;
-};
+export { phrases, type Phrase, type PhraseCategory } from '../../electron/phraseCatalog';
 
 export const categories: { name: PhraseCategory; icon: string; description: string }[] = [
   { name: 'Основное', icon: '●', description: 'Короткие ответы' },
@@ -16,57 +12,37 @@ export const categories: { name: PhraseCategory; icon: string; description: stri
   { name: 'Помощь', icon: '🔔', description: 'Обратиться за помощью' },
 ];
 
-export const phrases: Phrase[] = [
-  { text: 'Да', category: 'Основное', icon: '✓' },
-  { text: 'Нет', category: 'Основное', icon: '×' },
-  { text: 'Мне больно', category: 'Самочувствие', icon: '✚' },
-  { text: 'Хочу пить', category: 'Еда и напитки', icon: '🥤' },
-  { text: 'Хочу есть', category: 'Еда и напитки', icon: '🍽' },
-  { text: 'Мне неудобно', category: 'Комфорт', icon: '🛏' },
-  { text: 'Спасибо', category: 'Общение', icon: '♡' },
-  { text: 'Хочу спать', category: 'Самочувствие', icon: '☾' },
-  { text: 'Позвать близкого', category: 'Помощь', icon: '👤' },
-  { text: 'Мне холодно', category: 'Комфорт', icon: '❄' },
-  { text: 'Мне жарко', category: 'Комфорт', icon: '☼' },
-  { text: 'Поменяйте моё положение', category: 'Комфорт', icon: '↺' },
-  { text: 'Поправьте подушку', category: 'Комфорт', icon: '🛏' },
-  { text: 'Хочу в туалет', category: 'Самочувствие', icon: '↗' },
-  { text: 'Позовите врача', category: 'Помощь', icon: '✚' },
-  { text: 'Включите свет', category: 'Комфорт', icon: '☼' },
-  { text: 'Выключите свет', category: 'Комфорт', icon: '☾' },
-  { text: 'Я устал', category: 'Самочувствие', icon: '◔' },
-  { text: 'Хочу отдохнуть', category: 'Самочувствие', icon: '☾' },
-  { text: 'Мне грустно', category: 'Эмоции', icon: '☹' },
-  { text: 'Я рад', category: 'Эмоции', icon: '☺' },
-  { text: 'Я волнуюсь', category: 'Эмоции', icon: '◇' },
-  { text: 'Побудьте рядом', category: 'Общение', icon: '♡' },
-  { text: 'Давайте поговорим', category: 'Общение', icon: '❞' },
-  { text: 'Позовите медсестру', category: 'Помощь', icon: '✚' },
-  { text: 'Позвать помощь', category: 'Помощь', icon: '🔔' },
-];
-
 export const mainPhrases = phrases.slice(0, 9);
 
 const suggestionGroups: { matches: (text: string) => boolean; texts: string[] }[] = [
   {
-    matches: (text) => text.startsWith('Хочу'),
+    matches: (text) => text === 'мне трудно дышать' || text === 'кружится голова',
+    texts: ['Позовите врача', 'Позовите медсестру', 'Побудьте рядом'],
+  },
+  {
+    matches: (text) => text === 'хочу в туалет',
+    texts: ['Помогите мне пересесть', 'Позвать близкого', 'Побудьте рядом'],
+  },
+  {
+    matches: (text) => /^хочу(?:\s|$)/u.test(text),
     texts: ['Хочу пить', 'Хочу есть', 'Хочу спать', 'Хочу отдохнуть'],
   },
   {
-    matches: (text) => text.startsWith('Мне'),
+    matches: (text) => /^мне(?:\s|$)/u.test(text),
     texts: ['Мне больно', 'Мне холодно', 'Мне жарко', 'Мне неудобно'],
   },
   {
-    matches: (text) => text.startsWith('Позвать') || text.startsWith('Позовите'),
+    matches: (text) => /^(?:позвать|позовите)(?:\s|$)/u.test(text),
     texts: ['Позовите врача', 'Позовите медсестру', 'Позвать близкого'],
   },
 ];
 
 export function suggestedPhrases(lastPhrase: string): Phrase[] {
-  const group = suggestionGroups.find(({ matches }) => matches(lastPhrase));
+  const normalized = lastPhrase.trim().toLocaleLowerCase('ru');
+  const group = suggestionGroups.find(({ matches }) => matches(normalized));
   if (!group) return [];
   return group.texts
-    .filter((text) => text !== lastPhrase)
+    .filter((text) => text.toLocaleLowerCase('ru') !== normalized)
     .map((text) => phrases.find((phrase) => phrase.text === text))
     .filter((phrase): phrase is Phrase => phrase !== undefined)
     .slice(0, 3);

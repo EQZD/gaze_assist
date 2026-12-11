@@ -13,6 +13,15 @@ test('Telegram must return a sent message ID before reporting delivery', async (
   assert.equal((await notifier.send('help')).ok, false);
 });
 
+test('Telegram connection checks access to the configured chat without sending a message', async () => {
+  const notifier = new TelegramNotifier(store, async (url, init) => {
+    assert.match(String(url), /\/getChat$/u);
+    assert.deepEqual(JSON.parse(String(init?.body)), { chat_id: '1' });
+    return Response.json({ ok: true, result: { id: 1 } });
+  });
+  assert.equal((await notifier.send('test')).ok, true);
+});
+
 test('deadline includes a stalled response body', async () => {
   const notifier = new TelegramNotifier(store, async () => new Response(new ReadableStream()), () => 0, 20);
   assert.equal((await notifier.send('help')).ok, false);

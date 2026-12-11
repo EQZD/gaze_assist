@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { phrases, suggestedPhrases } from '../src/ui/phrases';
-import { russianVoices, SpeechService } from '../src/ui/speech';
+import { categories, phrases, suggestedPhrases } from '../src/ui/phrases';
+import { preferredVoice, russianVoices, SpeechService } from '../src/ui/speech';
 
 test('required AAC phrases and context suggestions are available', () => {
+  assert.ok(phrases.length >= 30);
+  assert.equal(new Set(phrases.map((phrase) => phrase.text.toLocaleLowerCase('ru'))).size, phrases.length);
+  assert.deepEqual(new Set(phrases.map((phrase) => phrase.category)), new Set(categories.map((category) => category.name)));
   for (const text of ['Да', 'Нет', 'Мне больно', 'Хочу пить', 'Хочу есть', 'Мне неудобно', 'Спасибо', 'Хочу спать', 'Позвать близкого', 'Позвать помощь']) {
     assert.ok(phrases.some((phrase) => phrase.text === text), text);
   }
@@ -13,16 +16,23 @@ test('required AAC phrases and context suggestions are available', () => {
   assert.deepEqual(suggestedPhrases('Позовите врача').map((phrase) => phrase.text), ['Позовите медсестру', 'Позвать близкого']);
   assert.ok(suggestedPhrases('Хочу спать').some((phrase) => phrase.text === 'Хочу отдохнуть'));
   assert.ok(suggestedPhrases('Мне жарко').some((phrase) => phrase.text === 'Мне неудобно'));
+  assert.equal(suggestedPhrases('МНЕ ТРУДНО ДЫШАТЬ')[0].text, 'Позовите врача');
+  assert.ok(!suggestedPhrases('  ХОЧУ ПИТЬ  ').some((phrase) => phrase.text === 'Хочу пить'));
 });
 
-test('speech cancels previous utterance before every new selection', () => {
-  const spoken: string[] = [];
+test('speech uses the selected local voice and replaces an utterance without reporting cancellation as failure', () => {
+  const spoken: SpeechSynthesisUtterance[] = [];
   let cancelled = 0;
-  const russianVoice = { lang: 'ru-RU', voiceURI: 'ru', name: 'Russian', localService: true } as SpeechSynthesisVoice;
+  const first = { lang: 'ru-RU', voiceURI: 'first', name: 'Russian 1', localService: true } as SpeechSynthesisVoice;
+  const second = { lang: 'ru-RU', voiceURI: 'second', name: 'Russian 2', localService: true } as SpeechSynthesisVoice;
   const synthesis = {
-    getVoices: () => [russianVoice],
-    cancel: () => { cancelled += 1; },
-    speak: (utterance: SpeechSynthesisUtterance) => { spoken.push(utterance.text); },
+    getVoices: () => [first, second],
+    cancel: () => {
+      cancelled += 1;
+      const current = spoken.at(-1);
+      current?.onerror?.call(current, { error: 'canceled' } as SpeechSynthesisErrorEvent);
+    },
+    speak: (utterance: SpeechSynthesisUtterance) => { spoken.push(utterance); },
   } as SpeechSynthesis;
   const OriginalUtterance = globalThis.SpeechSynthesisUtterance;
   globalThis.SpeechSynthesisUtterance = class {
@@ -30,11 +40,15 @@ test('speech cancels previous utterance before every new selection', () => {
   } as typeof SpeechSynthesisUtterance;
   try {
     const service = new SpeechService(synthesis);
-    const settings = { voiceURI: '', rate: 1, volume: 0.8 };
+    const settings = { voiceURI: 'second', rate: 1.2, volume: 0.8 };
+    assert.equal(preferredVoice(russianVoices(synthesis), 'removed'), first);
     assert.equal(service.speak('Да', settings, () => assert.fail('Unexpected speech error')), true);
     assert.equal(service.speak('Нет', settings, () => assert.fail('Unexpected speech error')), true);
-    assert.deepEqual(spoken, ['Да', 'Нет']);
-    assert.equal(cancelled, 2);
+    assert.deepEqual(spoken.map(({ text, voice, rate, volume }) => ({ text, voice, rate, volume })), [
+      { text: 'Да', voice: second, rate: 1.2, volume: 0.8 },
+      { text: 'Нет', voice: second, rate: 1.2, volume: 0.8 },
+    ]);
+    assert.equal(cancelled, 1);
   } finally {
     globalThis.SpeechSynthesisUtterance = OriginalUtterance;
   }

@@ -1,0 +1,54 @@
+.aac-grid--tools { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.aac-settings-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.aac-tool-nav { min-height: clamp(42px, 7vh, 56px); }
+.aac-nav.aac-tool-nav .aac-tile { flex: 0 1 190px; }
+.aac-tool-nav .aac-tile:last-child { margin-left: auto; }
+.aac-nav.aac-tool-nav .aac-toast { position: static; flex: 0 1 auto; max-width: min(55vw, 580px); padding-block: 4px; }
+.aac-nav .aac-tile__label { overflow-wrap: normal; }
+.profile-screen, .tutorial-screen { width: min(100%, 980px); margin: auto; align-self: center; display: grid; gap: 12px; }
+.profile-screen h1, .tutorial-screen h1 { margin: 0; font-size: clamp(26px, 3.5vw, 48px); }
+.tutorial-screen { max-width: 720px; }
+.tutorial-screen ol { display: grid; gap: 14px; margin: 0; padding-left: 2rem; font-size: clamp(16px, 2vw, 26px); line-height: 1.4; }
+.tutorial-screen .aac-tile { min-height: clamp(44px, 9vh, 76px); }
+.profile-form, .profile-list li, .profile-pages { display: flex; align-items: center; gap: 9px; }
+.profile-list { display: grid; gap: 8px; margin: 0; padding: 0; }
+.profile-list li { flex-wrap: wrap; min-height: 55px; background: #fffefb; border: 1px solid #d6e3df; border-radius: 14px; padding: 5px 10px; }
+.profile-name { display: grid; flex: 1; min-width: 120px; font-size: clamp(15px, 1.5vw, 24px); font-weight: 750; overflow-wrap: anywhere; }
+.profile-name small { color: #276f64; }
+.profile-form input { flex: 1; min-width: 0; min-height: 49px; border: 2px solid #a2bdb8; border-radius: 11px; color: #17313c; background: #fffefb; padding: 5px 12px; }
+.profile-pages { justify-content: center; }
+.tool-button { --dwell: 0; position: relative; min-height: 44px; padding: 6px 14px; border: 2px solid #bccfca; border-radius: 11px; color: #183844; background: #eef5f1; font-weight: 750; }
+.tool-button.danger { color: #873e30; border-color: #cf9c90; }
+.tool-button.gaze-active, .aac-tab.gaze-active, .analytics-action.gaze-active, .analytics-target.gaze-active {
+  background-image: linear-gradient(to right, #51c7b680 calc(var(--dwell, 0) * 100%), transparent 0);
+  outline: 3px solid #1d9b9d;
+  outline-offset: 1px;
+}
+@media (max-width: 920px) {
+  .aac-nav .aac-tile__icon { display: none; }
+  .aac-nav .aac-tile__label { font-size: clamp(12px, 1.65vw, 17px); }
+}
+
+:root[data-theme='dark'] { color-scheme: dark; background: #142628; color: #f1f7f5; }
+[data-theme='dark'] :is(.aac-shell, .station, .center-screen, .calibration-screen) { background: #142628; color: #f1f7f5; }
+[data-theme='dark'] :is(.aac-brand, .aac-page-heading h1, .aac-help-screen h1, .medical-heading h1, .medical-card h2,
+  .aac-form-card h2, .aac-last strong, .medical-review__copy strong, .profile-name) { color: #eef9f6; }
+[data-theme='dark'] :is(.aac-heading-aside, .aac-overline, .aac-last__caption, .aac-setting__label, .aac-tile__detail,
+  .aac-help-screen p, .aac-shell--paused p, .station-kicker, .readings dt, .aac-form-card label, .aac-custom-list p,
+  .keyboard-heading span, .medical-heading p, .medical-review__copy span, .profile-name small) { color: #b9d8d2; }
+[data-theme='dark'] .station-note { color: #ffd2bc; }
+[data-theme='dark'] :is(.aac-header__status, .aac-header__telegram, .aac-tile, .aac-nav .aac-tile, .aac-setting,
+  .aac-form-card, .aac-tab, .aac-last, .aac-form-card input, .aac-form-card textarea, .aac-custom-row button,
+  .station-button, .keyboard-key, .gaze-keyboard textarea, .medical-card, .medical-button, .medical-review,
+  .profile-list li, .profile-form input, .tool-button) { background-color: #203b3e; border-color: #537676; color: #eaf8f3; box-shadow: none; }
+[data-theme='dark'] :is(.aac-tile__icon, .aac-last__icon, .aac-pause-mark) { background: #304e50; color: #a9e4d8; }
+[data-theme='dark'] :is(.aac-tile--teal, .station-button.primary, .keyboard-key--speak, .medical-button--speak,
+  .aac-tab--active, .keyboard-key--selected, .keyboard-key--prediction, .medical-button--selected) { background-color: #205d63; color: #fff; border-color: #72c0b7; }
+[data-theme='dark'] :is(.aac-tile--coral, .medical-severity--severe, .tool-button.danger, .keyboard-key--danger) { background-color: #513530; color: #ffddd4; border-color: #b37b72; }
+[data-theme='dark'] :is(.aac-tile, .medical-button):is(:hover, .gaze-active) { background-color: #305d5d; color: #fff; border-color: #88d4ca; }
+[data-theme='dark'] .gaze-keyboard { color: #eef9f6; }
+[data-theme='dark'] .gaze-keyboard textarea::placeholder { color: #b9d8d2; opacity: .8; }
+[data-theme='dark'] :is(button, input, textarea):focus-visible { outline-color: #f7db80; }
+@media (prefers-reduced-motion: reduce) {
+  .aac-tile, .aac-tile__dwell, .medical-button { transition: none; }
+}
